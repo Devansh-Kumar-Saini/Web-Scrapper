@@ -23,10 +23,10 @@ from urllib.parse import quote
 
 try:  # package imports
     from .extractor import PageContent
-    from .writer import OUTPUT_FORMATS, OutputWriter
+    from .writer import _ROW_FIELDS, OUTPUT_FORMATS, OutputWriter, _document_row
 except ImportError:  # pragma: no cover - direct script execution
     from extractor import PageContent
-    from writer import OUTPUT_FORMATS, OutputWriter
+    from writer import _ROW_FIELDS, OUTPUT_FORMATS, OutputWriter, _document_row
 
 _FORMAT_ALIASES = {
     "markdown": "md",
@@ -39,8 +39,8 @@ _FORMAT_ALIASES = {
     "sqlite": "sqlite",
     "db": "sqlite",
 }
-_SKIP_FILES = {"index.json", "scrape_log.txt"}
-_JSON_FIELDS = ("links", "images", "headings", "chunks", "schema")
+_SKIP_FILES = {"index.json", "scrape_log.txt", "run_log.json"}
+_JSON_FIELDS = ("links", "images", "headings", "chunks", "schema", "media")
 _INT_FIELDS = ("depth", "status_code", "word_count")
 _FRONT_MATTER_RE = re.compile(r"\A---\s*\r?\n(.*?)\r?\n---\s*\r?\n?", re.DOTALL)
 _PAGE_FIELDS = {item.name for item in fields(PageContent)}
@@ -157,6 +157,12 @@ def _records_from_file(path: Path) -> list[dict[str, Any]]:
         except (OSError, ValueError):
             return []
         if isinstance(data, dict):
+            if isinstance(data.get("records"), list):
+                return [
+                    _record_from_mapping(item, fallback_title=fallback_title)
+                    for item in data["records"]
+                    if isinstance(item, dict)
+                ]
             return [_record_from_mapping(data, fallback_title=fallback_title)]
         if isinstance(data, list):
             return [
@@ -335,9 +341,69 @@ def build_results_zip(output_dir: Path, target_format: str | None = None) -> byt
         media_dir = output_dir / "media"
         if media_dir.is_dir():
             shutil.copytree(media_dir, export_dir / "media", dirs_exist_ok=True)
-        for manifest_name in ("media_manifest.json", "media_manifest.csv"):
+        for manifest_name in ("media_manifest.json", "media_manifest.csv", "run_log.json", "scrape_log.txt"):
             src_m = output_dir / manifest_name
             if src_m.is_file():
                 shutil.copy2(src_m, export_dir / manifest_name)
 
         return _zip_paths(export_dir, [path for path in export_dir.rglob("*") if path.is_file()])
+
+
+def export_dataset(
+    output_dir: Path,
+    target_format: str = "json",
+    *,
+    run_log: dict[str, Any] | None = None,
+) -> tuple[bytes, str, str]:
+    """Export all scraped records in ``output_dir`` as a single JSON, JSONL, or CSV payload.
+
+    Returns ``(payload_bytes, mimetype, extension)``.
+    """
+    fmt = normalize_format(target_format) or "json"
+    if fmt not in {"json", "csv", "jsonl"}:
+        raise ValueError("Dataset export format must be one of: json, csv, jsonl.")
+
+    output_dir = output_dir.resolve()
+    records = parse_saved_pages(output_dir)
+    if not records:
+        raise FileNotFoundError("No scraped records found to export.")
+
+    effective_log = run_log
+    if effective_log is None:
+        run_log_path = output_dir / "run_log.json"
+        if run_log_path.is_file():
+            try:
+                loaded = json.loads(run_log_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    effective_log = loaded
+            except (OSError, ValueError):
+                effective_log = None
+
+    if fmt == "csv":
+        buf = io.StringIO()
+        writer = csv.DictWriter(buf, fieldnames=_ROW_FIELDS, quoting=csv.QUOTE_MINIMAL)
+        writer.writeheader()
+        for record in records:
+            depth = 0
+            try:
+                depth = int(record.get("depth", 0) or 0)
+            except (TypeError, ValueError):
+                depth = 0
+            scraped_at = str(record.get("scraped_at") or "")
+            doc = _to_page_content(record)
+            writer.writerow(_document_row(doc, depth, scraped_at))
+        return buf.getvalue().encode("utf-8"), "text/csv; charset=utf-8", "csv"
+
+    if fmt == "jsonl":
+        lines = [json.dumps(record, ensure_ascii=False) for record in records]
+        payload = ("\n".join(lines) + "\n").encode("utf-8")
+        return payload, "application/x-ndjson; charset=utf-8", "jsonl"
+
+    payload_obj: dict[str, Any] = {
+        "total_records": len(records),
+        "records": records,
+    }
+    if effective_log:
+        payload_obj["run_metadata"] = effective_log
+    payload = (json.dumps(payload_obj, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    return payload, "application/json; charset=utf-8", "json"
