@@ -3,13 +3,65 @@
 from __future__ import annotations
 
 import logging
+import re
 import subprocess
 import sys
+from urllib.parse import urlparse
 
 try:
     from .config import RENDER_TIMEOUT_MS, USER_AGENT
 except ImportError:  # pragma: no cover - direct script execution
     from config import RENDER_TIMEOUT_MS, USER_AGENT
+
+
+VALID_WAIT_UNTIL = ("domcontentloaded", "load", "networkidle", "commit")
+_BLOCKED_RESOURCE_TYPES = frozenset({"image", "media", "font"})
+_ANALYTICS_DOMAINS = (
+    "google-analytics.com",
+    "googletagmanager.com",
+    "doubleclick.net",
+    "googlesyndication.com",
+    "connect.facebook.net",
+    "analytics.facebook.com",
+    "segment.io",
+    "api.segment.io",
+    "mixpanel.com",
+    "hotjar.com",
+    "clarity.ms",
+    "amplitude.com",
+    "plausible.io",
+    "posthog.com",
+    "sentry.io",
+)
+_RE_STRIP_TAGS = re.compile(r"<(?:script|style|noscript)\b[^>]*>.*?</(?:script|style|noscript)>", re.I | re.S)
+_RE_HTML_TAGS = re.compile(r"<[^>]+>")
+_RE_SPA_MARKERS = re.compile(
+    r'id=["\'](?:root|app|__next|__nuxt)["\']|data-reactroot|ng-app|ng-version|'
+    r"enable javascript|requires javascript|javascript is required",
+    re.I,
+)
+
+
+def should_block_request(resource_type: str, url: str = "") -> bool:
+    """Return True for heavy static assets and analytics/tracker endpoints."""
+    if resource_type in _BLOCKED_RESOURCE_TYPES:
+        return True
+    if url:
+        host = (urlparse(url).hostname or "").lower()
+        if host and any(host == domain or host.endswith("." + domain) for domain in _ANALYTICS_DOMAINS):
+            return True
+    return False
+
+
+def is_js_shell_html(html: str) -> bool:
+    """Heuristic detecting empty SPA shells that likely require JS rendering."""
+    if not html:
+        return True
+    cleaned = _RE_STRIP_TAGS.sub(" ", html)
+    visible_text = " ".join(_RE_HTML_TAGS.sub(" ", cleaned).split())
+    if len(visible_text) >= 160:
+        return False
+    return bool(_RE_SPA_MARKERS.search(html)) or len(visible_text) < 40
 
 
 class PlaywrightRenderer:
@@ -64,7 +116,20 @@ class PlaywrightRenderer:
                 raise
         return self._browser
 
-    def render(self, url: str, timeout_ms: int | None = None) -> str | None:
+    def render(
+        self,
+        url: str,
+        timeout_ms: int | None = None,
+        *,
+        wait_until: str = "domcontentloaded",
+        wait_for_selector: str | None = None,
+        wait_timeout_ms: int | None = None,
+        block_assets: bool = True,
+        infinite_scroll: bool = False,
+        max_scrolls: int = 10,
+        scroll_pause_ms: int = 800,
+        next_page_selector: str | None = None,
+    ) -> str | None:
         """Return the rendered HTML for ``url``, or None when rendering fails."""
         try:
             import playwright  # noqa: F401
@@ -75,26 +140,77 @@ class PlaywrightRenderer:
             )
             return None
 
+        normalized_wait = (wait_until or "domcontentloaded").strip().lower()
+        if normalized_wait not in VALID_WAIT_UNTIL:
+            normalized_wait = "domcontentloaded"
+        effective_timeout = max(500, int(timeout_ms or RENDER_TIMEOUT_MS))
+        selector_timeout = max(200, int(wait_timeout_ms or effective_timeout))
+
         try:
             browser = self._get_browser()
             page = browser.new_page(user_agent=USER_AGENT)
             try:
-                # Block heavy assets to render fast and keep memory usage low.
-                page.route(
-                    "**/*",
-                    lambda route: route.abort()
-                    if route.request.resource_type in {"image", "media", "font"}
-                    else route.continue_(),
-                )
+                if block_assets:
+                    # Block heavy assets and analytics trackers to render fast and keep memory low.
+                    page.route(
+                        "**/*",
+                        lambda route: route.abort()
+                        if should_block_request(route.request.resource_type, getattr(route.request, "url", ""))
+                        else route.continue_(),
+                    )
                 page.goto(
                     url,
-                    wait_until="domcontentloaded",
-                    timeout=timeout_ms or RENDER_TIMEOUT_MS,
+                    wait_until=normalized_wait,
+                    timeout=effective_timeout,
                 )
-                try:
-                    page.wait_for_load_state("networkidle", timeout=1500)
-                except Exception:
-                    pass
+                if normalized_wait != "networkidle":
+                    try:
+                        page.wait_for_load_state(
+                            "networkidle",
+                            timeout=min(effective_timeout, int(wait_timeout_ms or 1500)),
+                        )
+                    except Exception:
+                        pass
+
+                if wait_for_selector:
+                    try:
+                        page.wait_for_selector(wait_for_selector.strip(), timeout=selector_timeout)
+                    except Exception as wait_exc:
+                        self.logger.warning(
+                            "wait_for_selector '%s' timed out on %s: %s",
+                            wait_for_selector,
+                            url,
+                            wait_exc,
+                        )
+
+                if infinite_scroll:
+                    pause_ms = max(50, int(scroll_pause_ms))
+                    for _ in range(max(1, int(max_scrolls))):
+                        prev_height = page.evaluate("document.body ? document.body.scrollHeight : 0") or 0
+                        page.evaluate("window.scrollTo(0, document.body ? document.body.scrollHeight : 0)")
+                        page.wait_for_timeout(pause_ms)
+                        try:
+                            page.wait_for_load_state("networkidle", timeout=1000)
+                        except Exception:
+                            pass
+
+                        clicked = False
+                        if next_page_selector:
+                            try:
+                                loc = page.locator(next_page_selector).first
+                                if loc.is_visible() and loc.is_enabled():
+                                    href = (loc.get_attribute("href") or "").strip()
+                                    if not href or href.startswith(("#", "javascript:")):
+                                        loc.click(timeout=2000)
+                                        clicked = True
+                                        page.wait_for_timeout(pause_ms)
+                            except Exception:
+                                pass
+
+                        new_height = page.evaluate("document.body ? document.body.scrollHeight : 0") or 0
+                        if new_height <= prev_height and not clicked:
+                            break
+
                 return page.content()
             finally:
                 page.close()

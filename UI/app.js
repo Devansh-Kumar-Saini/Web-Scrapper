@@ -29,6 +29,11 @@
     latestCrawled: 0,
     sessionAvgRate: 0,
     peakRate: 0,
+    mediaVelocitySamples: [],
+    lastMediaVelocityTick: null,
+    latestMediaDownloaded: 0,
+    sessionAvgMediaRate: 0,
+    peakMediaRate: 0,
     catalogRenderLimit: 100,
     isContainer: false,
     defaultOutputDir: "./output",
@@ -80,9 +85,23 @@
   const sitemapInput = document.getElementById("sitemapInput");
   const sitemapUrlInput = document.getElementById("sitemapUrlInput");
   const renderJsInput = document.getElementById("renderJsInput");
+  const autoRenderJsInput = document.getElementById("autoRenderJsInput");
+  const blockAssetsInput = document.getElementById("blockAssetsInput");
+  const waitUntilInput = document.getElementById("waitUntilInput");
+  const waitForSelectorInput = document.getElementById("waitForSelectorInput");
+  const renderTimeoutMsInput = document.getElementById("renderTimeoutMsInput");
+  const followPaginationInput = document.getElementById("followPaginationInput");
+  const paginationPatternInput = document.getElementById("paginationPatternInput");
+  const nextPageSelectorInput = document.getElementById("nextPageSelectorInput");
+  const maxPaginationPagesInput = document.getElementById("maxPaginationPagesInput");
+  const infiniteScrollInput = document.getElementById("infiniteScrollInput");
+  const maxScrollsInput = document.getElementById("maxScrollsInput");
   const dryRunInput = document.getElementById("dryRunInput");
   const impersonateInput = document.getElementById("impersonateInput");
   const proxyInput = document.getElementById("proxyInput");
+  const proxyPoolInput = document.getElementById("proxyPoolInput");
+  const perDomainConcurrencyInput = document.getElementById("perDomainConcurrencyInput");
+  const rotateUaInput = document.getElementById("rotateUaInput");
   const webhookUrlInput = document.getElementById("webhookUrlInput");
   const incrementalInput = document.getElementById("incrementalInput");
   const checkpointInput = document.getElementById("checkpointInput");
@@ -143,11 +162,15 @@
   const monitorSavedVal = document.getElementById("monitorSavedVal");
   const monitorSkippedVal = document.getElementById("monitorSkippedVal");
   const monitorElapsedVal = document.getElementById("monitorElapsedVal");
-  const monitorVelocityCard = document.querySelector(".telemetry-card-velocity");
+  const monitorVelocityCards = document.querySelectorAll(".telemetry-card-velocity");
   const monitorRateVal = document.getElementById("monitorRateVal");
   const monitorRatePeakVal = document.getElementById("monitorRatePeakVal");
   const monitorRateAvgVal = document.getElementById("monitorRateAvgVal");
   const monitorRateSparkline = document.getElementById("monitorRateSparkline");
+  const monitorMediaRateVal = document.getElementById("monitorMediaRateVal");
+  const monitorMediaRatePeakVal = document.getElementById("monitorMediaRatePeakVal");
+  const monitorMediaRateAvgVal = document.getElementById("monitorMediaRateAvgVal");
+  const monitorMediaRateSparkline = document.getElementById("monitorMediaRateSparkline");
   const monitorDepthTag = document.getElementById("monitorDepthTag");
   const monitorUrlText = document.getElementById("monitorUrlText");
   const terminalConsole = document.getElementById("terminalConsole");
@@ -471,6 +494,8 @@
     const flags = [];
     if (sitemapActive || (sitemapUrlInput && sitemapUrlInput.value.trim())) flags.push("Sitemap");
     if (renderJsInput && renderJsInput.checked) flags.push("JS render");
+    if (followPaginationInput && followPaginationInput.checked) flags.push("Pagination");
+    if (infiniteScrollInput && infiniteScrollInput.checked) flags.push("Infinite scroll");
     if (dryRunInput && dryRunInput.checked) flags.push("Dry run");
     if (incrementalInput && incrementalInput.checked) flags.push("Incremental");
     if (checkpointInput && checkpointInput.checked) flags.push("Checkpointed");
@@ -492,6 +517,8 @@
   if (sitemapInput) sitemapInput.addEventListener("change", updateSetupSummary);
   if (sitemapUrlInput) sitemapUrlInput.addEventListener("input", updateSetupSummary);
   if (renderJsInput) renderJsInput.addEventListener("change", updateSetupSummary);
+  if (followPaginationInput) followPaginationInput.addEventListener("change", updateSetupSummary);
+  if (infiniteScrollInput) infiniteScrollInput.addEventListener("change", updateSetupSummary);
   if (dryRunInput) dryRunInput.addEventListener("change", updateSetupSummary);
   if (incrementalInput) incrementalInput.addEventListener("change", updateSetupSummary);
   if (checkpointInput) checkpointInput.addEventListener("change", updateSetupSummary);
@@ -713,6 +740,17 @@
     if (sitemapInput) sitemapInput.checked = false;
     if (sitemapUrlInput) sitemapUrlInput.value = "";
     if (renderJsInput) renderJsInput.checked = false;
+    if (autoRenderJsInput) autoRenderJsInput.checked = false;
+    if (blockAssetsInput) blockAssetsInput.checked = true;
+    if (waitUntilInput) waitUntilInput.value = "domcontentloaded";
+    if (waitForSelectorInput) waitForSelectorInput.value = "";
+    if (renderTimeoutMsInput) renderTimeoutMsInput.value = 15000;
+    if (followPaginationInput) followPaginationInput.checked = false;
+    if (paginationPatternInput) paginationPatternInput.value = "";
+    if (nextPageSelectorInput) nextPageSelectorInput.value = "";
+    if (maxPaginationPagesInput) maxPaginationPagesInput.value = 0;
+    if (infiniteScrollInput) infiniteScrollInput.checked = false;
+    if (maxScrollsInput) maxScrollsInput.value = 10;
     if (dryRunInput) dryRunInput.checked = false;
     if (incrementalInput) incrementalInput.checked = false;
     if (checkpointInput) checkpointInput.checked = true;
@@ -728,6 +766,11 @@
       if (sidebarOutputLabel) sidebarOutputLabel.textContent = "No folder selected";
     }
     if (webhookUrlInput) webhookUrlInput.value = "";
+    if (impersonateInput) impersonateInput.value = "chrome";
+    if (proxyInput) proxyInput.value = "";
+    if (proxyPoolInput) proxyPoolInput.value = "";
+    if (perDomainConcurrencyInput) perDomainConcurrencyInput.value = 0;
+    if (rotateUaInput) rotateUaInput.checked = false;
     selectorInput.value = "";
     excludeSelectorInput.value = "";
     if (schemaInput) schemaInput.value = "";
@@ -802,6 +845,17 @@
     const concurrency = concurrencyInput ? (parseInt(concurrencyInput.value, 10) || 5) : 5;
     const delay = delayInput ? (parseFloat(delayInput.value) >= 0 ? parseFloat(delayInput.value) : 0.2) : 0.2;
     const renderJs = renderJsInput ? renderJsInput.checked : false;
+    const autoRenderJs = autoRenderJsInput ? autoRenderJsInput.checked : false;
+    const blockAssets = blockAssetsInput ? blockAssetsInput.checked : true;
+    const waitUntil = waitUntilInput ? waitUntilInput.value : "domcontentloaded";
+    const waitForSelector = waitForSelectorInput ? waitForSelectorInput.value.trim() : "";
+    const renderTimeoutMs = renderTimeoutMsInput ? Math.max(500, parseInt(renderTimeoutMsInput.value, 10) || 15000) : 15000;
+    const followPagination = followPaginationInput ? followPaginationInput.checked : false;
+    const paginationPattern = paginationPatternInput ? paginationPatternInput.value.trim() : "";
+    const nextPageSelector = nextPageSelectorInput ? nextPageSelectorInput.value.trim() : "";
+    const maxPaginationPages = maxPaginationPagesInput ? Math.max(0, parseInt(maxPaginationPagesInput.value, 10) || 0) : 0;
+    const infiniteScroll = infiniteScrollInput ? infiniteScrollInput.checked : false;
+    const maxScrolls = maxScrollsInput ? Math.max(1, parseInt(maxScrollsInput.value, 10) || 10) : 10;
     const dryRun = dryRunInput ? dryRunInput.checked : false;
     const incremental = incrementalInput ? incrementalInput.checked : false;
     const checkpoint = checkpointInput ? checkpointInput.checked : true;
@@ -810,6 +864,9 @@
     const dlq = dlqInput ? dlqInput.checked : false;
     const impersonate = impersonateInput ? impersonateInput.value : "chrome";
     const proxy = proxyInput ? proxyInput.value.trim() : "";
+    const proxies = proxyPoolInput ? proxyPoolInput.value.trim() : "";
+    const perDomainConcurrency = perDomainConcurrencyInput ? Math.max(0, parseInt(perDomainConcurrencyInput.value, 10) || 0) : 0;
+    const rotateUserAgent = rotateUaInput ? rotateUaInput.checked : false;
     const webhookUrl = webhookUrlInput ? webhookUrlInput.value.trim() : "";
     const schemaField = parseSchemaField(schemaInput);
     if (schemaField.error) {
@@ -858,9 +915,23 @@
           sitemap,
           sitemap_url: sitemapUrl,
           render_js: renderJs,
+          auto_render_js: autoRenderJs,
+          block_assets: blockAssets,
+          wait_until: waitUntil,
+          wait_for_selector: waitForSelector,
+          render_timeout_ms: renderTimeoutMs,
+          follow_pagination: followPagination,
+          pagination_pattern: paginationPattern,
+          next_page_selector: nextPageSelector,
+          max_pagination_pages: maxPaginationPages,
+          infinite_scroll: infiniteScroll,
+          max_scrolls: maxScrolls,
           dry_run: dryRun,
           impersonate,
           proxy,
+          proxies,
+          per_domain_concurrency: perDomainConcurrency,
+          rotate_user_agent: rotateUserAgent,
           webhook_url: webhookUrl,
           extract_media: enableMedia,
           media_mode: mediaMode,
@@ -900,49 +971,73 @@
     }
   }
 
+  function renderDiagnosticsList(failures = [], warnings = [], errorSummary = {}, jobId = "") {
+    if (!dlqList || !dlqCard) return;
+    const totalIssues = failures.length + warnings.length;
+    const dlqEnabled = dlqInput ? dlqInput.checked : false;
+    dlqCard.style.display = (dlqEnabled || totalIssues > 0) ? "" : "none";
+    if (!totalIssues) {
+      dlqStatusText.textContent = "No failures or selector warnings recorded";
+      dlqList.innerHTML = '<p class="input-desc">Failed URLs and broken selector warnings will appear here with error details.</p>';
+      if (retryDlqBtn) retryDlqBtn.disabled = true;
+      return;
+    }
+    const summaryParts = Object.entries(errorSummary || {}).map(([k, v]) => `${k}: ${v}`);
+    const summaryText = summaryParts.length ? ` (${summaryParts.join(", ")})` : "";
+    dlqStatusText.textContent = `${failures.length} failed URL(s), ${warnings.length} selector warning(s)${summaryText}`;
+    if (retryDlqBtn) retryDlqBtn.disabled = failures.length === 0;
+    dlqList.innerHTML = "";
+    failures.slice(0, 100).forEach((failure) => {
+      const row = document.createElement("div");
+      row.className = "dlq-row";
+      const badge = document.createElement("span");
+      badge.className = "dlq-badge";
+      badge.textContent = failure.error_category || "unknown";
+      const url = document.createElement("span");
+      url.className = "dlq-url";
+      url.textContent = failure.url || "";
+      const meta = document.createElement("span");
+      meta.className = "dlq-meta";
+      meta.textContent = `${failure.status_code ? `HTTP ${failure.status_code} · ` : ""}${failure.message || `attempts ${failure.attempts || 1}`}`;
+      row.append(badge, url, meta);
+      row.title = failure.message || "";
+      dlqList.appendChild(row);
+    });
+    warnings.slice(0, 100).forEach((warn) => {
+      const row = document.createElement("div");
+      row.className = "dlq-row";
+      const badge = document.createElement("span");
+      badge.className = "dlq-badge";
+      badge.textContent = warn.type || "selector_warning";
+      const url = document.createElement("span");
+      url.className = "dlq-url";
+      url.textContent = warn.url || "";
+      const meta = document.createElement("span");
+      meta.className = "dlq-meta";
+      meta.textContent = warn.message || "";
+      row.append(badge, url, meta);
+      row.title = warn.message || "";
+      dlqList.appendChild(row);
+    });
+  }
+
   async function refreshFailures(jobId = state.currentJobId) {
     if (!dlqList || !dlqCard) return;
-    if (dlqInput && !dlqInput.checked) return;
     const params = new URLSearchParams();
     if (jobId) params.set("job_id", jobId);
     const outputDir = getSelectedOutputDir() || (state.isContainer ? state.defaultOutputDir : "");
     if (outputDir) params.set("output_dir", outputDir);
     try {
-      const resp = await fetch(`/api/scrape/failures?${params.toString()}`);
-      const data = await resp.json();
-      if (!resp.ok) throw new Error(data.error || "Could not load failures");
-      const failures = data.failures || [];
-      if (!failures.length) {
-        dlqStatusText.textContent = "No failures recorded";
-        dlqList.innerHTML = '<p class="input-desc">Failed URLs will appear here with their error category. Retrying resumes the same checkpoint and only re-runs this list.</p>';
-        retryDlqBtn.disabled = true;
-        return;
-      }
-      dlqStatusText.textContent = `${failures.length} failed URL(s) for job ${data.job_id || "(latest)"}`;
-      retryDlqBtn.disabled = false;
-      dlqList.innerHTML = "";
-      failures.slice(0, 100).forEach((failure) => {
-        const row = document.createElement("div");
-        row.className = "dlq-row";
-        const badge = document.createElement("span");
-        badge.className = "dlq-badge";
-        badge.textContent = failure.error_category || "unknown";
-        const url = document.createElement("span");
-        url.className = "dlq-url";
-        url.textContent = failure.url || "";
-        const meta = document.createElement("span");
-        meta.className = "dlq-meta";
-        meta.textContent = `attempts ${failure.attempts || 0}${failure.status_code ? ` · HTTP ${failure.status_code}` : ""}`;
-        row.append(badge, url, meta);
-        row.title = failure.message || "";
-        dlqList.appendChild(row);
-      });
-      if (failures.length > 100) {
-        const more = document.createElement("p");
-        more.className = "input-desc";
-        more.textContent = `Showing the first 100 of ${failures.length} failed URLs.`;
-        dlqList.appendChild(more);
-      }
+      const [failResp, logsResp] = await Promise.all([
+        fetch(`/api/scrape/failures?${params.toString()}`),
+        fetch(`/api/scrape/logs?${params.toString()}`),
+      ]);
+      const failData = failResp.ok ? await failResp.json() : {};
+      const logsData = logsResp.ok ? await logsResp.json() : {};
+      const failures = (failData.failures && failData.failures.length) ? failData.failures : (logsData.failed_urls || []);
+      const warnings = logsData.selector_warnings || [];
+      const errorSummary = (logsData.summary && logsData.summary.error_summary) || {};
+      renderDiagnosticsList(failures, warnings, errorSummary, failData.job_id || logsData.job_id || "");
     } catch (err) {
       dlqStatusText.textContent = "Could not load failures";
       console.warn(err);
@@ -1154,7 +1249,7 @@
     monitorElapsedVal.textContent = `${sec}s`;
   }
 
-  // --- Live throughput (pages/second) sampling & sparkline -----------------
+  // --- Live throughput (pages/second & media/second) sampling & sparklines --
   const VELOCITY_SAMPLE_LIMIT = 40;
 
   function resetVelocity() {
@@ -1164,14 +1259,21 @@
     state.latestCrawled = 0;
     state.sessionAvgRate = 0;
     state.peakRate = 0;
+    state.mediaVelocitySamples = [];
+    state.lastMediaVelocityTick = null;
+    state.latestMediaDownloaded = 0;
+    state.sessionAvgMediaRate = 0;
+    state.peakMediaRate = 0;
     updateVelocityDisplay();
   }
 
   function startVelocitySampling() {
     if (state.velocityTimer) return;
-    state.lastVelocityTick = { time: Date.now(), crawled: state.latestCrawled };
+    const now = Date.now();
+    state.lastVelocityTick = { time: now, crawled: state.latestCrawled };
+    state.lastMediaVelocityTick = { time: now, downloaded: state.latestMediaDownloaded };
     state.velocityTimer = setInterval(sampleVelocity, 1000);
-    if (monitorVelocityCard) monitorVelocityCard.classList.add("is-active");
+    monitorVelocityCards.forEach((card) => card.classList.add("is-active"));
   }
 
   function stopVelocitySampling() {
@@ -1180,31 +1282,51 @@
       state.velocityTimer = null;
     }
     state.lastVelocityTick = null;
-    if (monitorVelocityCard) monitorVelocityCard.classList.remove("is-active");
+    state.lastMediaVelocityTick = null;
+    monitorVelocityCards.forEach((card) => card.classList.remove("is-active"));
   }
 
   function sampleVelocity() {
     if (!state.isRunning) return;
 
     const now = Date.now();
+
+    // Pages per second
     const crawled = state.latestCrawled;
     const previous = state.lastVelocityTick;
-
     if (!previous) {
       state.lastVelocityTick = { time: now, crawled };
-      return;
+    } else {
+      const deltaSeconds = (now - previous.time) / 1000;
+      const deltaPages = Math.max(0, crawled - previous.crawled);
+      const rate = deltaSeconds > 0 ? deltaPages / deltaSeconds : 0;
+
+      state.lastVelocityTick = { time: now, crawled };
+      state.velocitySamples.push(rate);
+      if (state.velocitySamples.length > VELOCITY_SAMPLE_LIMIT) {
+        state.velocitySamples.shift();
+      }
+      state.peakRate = Math.max(state.peakRate, rate);
     }
 
-    const deltaSeconds = (now - previous.time) / 1000;
-    const deltaPages = Math.max(0, crawled - previous.crawled);
-    const rate = deltaSeconds > 0 ? deltaPages / deltaSeconds : 0;
+    // Media per second (media downloads)
+    const downloaded = state.latestMediaDownloaded;
+    const previousMedia = state.lastMediaVelocityTick;
+    if (!previousMedia) {
+      state.lastMediaVelocityTick = { time: now, downloaded };
+    } else {
+      const mediaDeltaSeconds = (now - previousMedia.time) / 1000;
+      const deltaMedia = Math.max(0, downloaded - previousMedia.downloaded);
+      const mediaRate = mediaDeltaSeconds > 0 ? deltaMedia / mediaDeltaSeconds : 0;
 
-    state.lastVelocityTick = { time: now, crawled };
-    state.velocitySamples.push(rate);
-    if (state.velocitySamples.length > VELOCITY_SAMPLE_LIMIT) {
-      state.velocitySamples.shift();
+      state.lastMediaVelocityTick = { time: now, downloaded };
+      state.mediaVelocitySamples.push(mediaRate);
+      if (state.mediaVelocitySamples.length > VELOCITY_SAMPLE_LIMIT) {
+        state.mediaVelocitySamples.shift();
+      }
+      state.peakMediaRate = Math.max(state.peakMediaRate, mediaRate);
     }
-    state.peakRate = Math.max(state.peakRate, rate);
+
     updateVelocityDisplay();
   }
 
@@ -1217,18 +1339,27 @@
     if (monitorRatePeakVal) monitorRatePeakVal.textContent = `peak ${(peak || 0).toFixed(1)} p/s`;
     if (monitorRateAvgVal) monitorRateAvgVal.textContent = (state.sessionAvgRate || 0).toFixed(1);
 
-    renderVelocitySparkline();
+    const mediaSamples = state.mediaVelocitySamples;
+    const currentMedia = mediaSamples.length ? mediaSamples[mediaSamples.length - 1] : state.sessionAvgMediaRate;
+    const peakMedia = Math.max(state.peakMediaRate, currentMedia);
+
+    if (monitorMediaRateVal) monitorMediaRateVal.textContent = (currentMedia || 0).toFixed(1);
+    if (monitorMediaRatePeakVal) monitorMediaRatePeakVal.textContent = `peak ${(peakMedia || 0).toFixed(1)} m/s`;
+    if (monitorMediaRateAvgVal) monitorMediaRateAvgVal.textContent = (state.sessionAvgMediaRate || 0).toFixed(1);
+
+    renderVelocitySparkline(monitorRateSparkline, state.velocitySamples, state.sessionAvgRate);
+    renderVelocitySparkline(monitorMediaRateSparkline, state.mediaVelocitySamples, state.sessionAvgMediaRate);
   }
 
-  function renderVelocitySparkline() {
-    if (!monitorRateSparkline) return;
+  function renderVelocitySparkline(target, rawSeries, sessionAvg) {
+    if (!target) return;
 
-    let series = state.velocitySamples.slice();
-    if (!series.length && state.sessionAvgRate > 0) {
-      series = [state.sessionAvgRate];
+    let series = rawSeries.slice();
+    if (!series.length && sessionAvg > 0) {
+      series = [sessionAvg];
     }
     if (!series.length) {
-      monitorRateSparkline.setAttribute("points", "0,22 100,22");
+      target.setAttribute("points", "0,22 100,22");
       return;
     }
 
@@ -1245,7 +1376,7 @@
       points.push(`100.00,${yFor(series[0]).toFixed(2)}`);
     }
 
-    monitorRateSparkline.setAttribute("points", points.join(" "));
+    target.setAttribute("points", points.join(" "));
   }
 
   // =========================================================================
@@ -1396,12 +1527,24 @@
       addDiscoveredMedia(snap.recent_media);
     }
 
+    if (snap.failures || snap.selector_warnings) {
+      renderDiagnosticsList(
+        snap.failures || [],
+        snap.selector_warnings || [],
+        snap.error_summary || {},
+        snap.job_id || ""
+      );
+    }
     updateStatus(snap.status || "idle", snap.error_message, Boolean(snap.dry_run));
   }
 
   function applyStats(snap) {
     if (snap.status && snap.status !== "running" && state.isRunning) {
       updateStatus(snap.status, snap.error_message, Boolean(snap.dry_run));
+      refreshFailures(snap.job_id || state.currentJobId);
+    }
+    if ((snap.pages_failed > 0 || snap.selector_warnings_count > 0) && dlqCard) {
+      dlqCard.style.display = "";
     }
 
     const crawled = Number(snap.pages_crawled) || 0;
@@ -1409,6 +1552,9 @@
 
     state.latestCrawled = crawled;
     state.sessionAvgRate = elapsed > 0 ? crawled / elapsed : 0;
+    const mediaDownloaded = Number(snap.media_downloaded) || 0;
+    state.latestMediaDownloaded = mediaDownloaded;
+    state.sessionAvgMediaRate = elapsed > 0 ? mediaDownloaded / elapsed : 0;
 
     if (monitorCrawledVal) monitorCrawledVal.textContent = crawled;
     if (monitorSavedVal) monitorSavedVal.textContent = snap.pages_saved ?? 0;
@@ -2133,6 +2279,10 @@
     if (monitorSavedVal) monitorSavedVal.textContent = "0";
     if (monitorSkippedVal) monitorSkippedVal.textContent = "0";
     if (monitorElapsedVal) monitorElapsedVal.textContent = "0.0s";
+    const mediaFoundEl = document.getElementById("monitorMediaFoundVal");
+    if (mediaFoundEl) mediaFoundEl.textContent = "0";
+    const mediaDownloadedEl = document.getElementById("monitorMediaDownloadedVal");
+    if (mediaDownloadedEl) mediaDownloadedEl.textContent = "0";
 
     // 3. Clear Active URL Ticker Box
     if (monitorDepthTag) monitorDepthTag.textContent = "Depth 0";
@@ -2288,6 +2438,46 @@
     downloadZipCatalogBtn.addEventListener("click", downloadResultsZip);
   }
 
+  async function exportDatasetFile(format) {
+    if (state.isRunning) {
+      showToast("Wait for the current crawl to finish before exporting.", "warn");
+      return;
+    }
+    const outDir = getSelectedOutputDir() || (state.isContainer ? state.defaultOutputDir : "");
+    if (!outDir) {
+      showToast("Choose a folder with Browse before exporting results.", "warn");
+      return;
+    }
+    const exportUrl = `/api/results/export?output_dir=${encodeURIComponent(outDir)}&format=${encodeURIComponent(format)}`;
+    try {
+      const checkResp = await fetch(exportUrl, { method: "HEAD" });
+      if (!checkResp.ok) {
+        const errResp = await fetch(exportUrl);
+        const errData = await errResp.json().catch(() => ({}));
+        throw new Error(errData.error || `Export failed (${checkResp.status})`);
+      }
+      const link = document.createElement("a");
+      link.style.display = "none";
+      link.href = exportUrl;
+      link.setAttribute("download", "");
+      document.body.appendChild(link);
+      link.click();
+      setTimeout(() => link.remove(), 1000);
+      showToast(`Exported ${format.toUpperCase()} dataset!`, "success");
+    } catch (err) {
+      showToast(`Export failed: ${err.message}`, "error");
+    }
+  }
+
+  const exportJsonCatalogBtn = document.getElementById("exportJsonCatalogBtn");
+  const exportCsvCatalogBtn = document.getElementById("exportCsvCatalogBtn");
+  const exportJsonOutputBtn = document.getElementById("exportJsonOutputBtn");
+  const exportCsvOutputBtn = document.getElementById("exportCsvOutputBtn");
+  if (exportJsonCatalogBtn) exportJsonCatalogBtn.addEventListener("click", () => exportDatasetFile("json"));
+  if (exportCsvCatalogBtn) exportCsvCatalogBtn.addEventListener("click", () => exportDatasetFile("csv"));
+  if (exportJsonOutputBtn) exportJsonOutputBtn.addEventListener("click", () => exportDatasetFile("json"));
+  if (exportCsvOutputBtn) exportCsvOutputBtn.addEventListener("click", () => exportDatasetFile("csv"));
+
   clearOutputBtn.addEventListener("click", async () => {
     const confirmed = confirm("Are you sure you want to delete all scraped files in the output directory?");
     if (!confirmed) return;
@@ -2414,6 +2604,7 @@
       chunkOverlap: 200,
       includePattern: "*/product/*, */item/*, */catalogue/*",
       excludePattern: "*cart*, *checkout*, *login*",
+      followPagination: true,
     },
     seedsonly: {
       format: "txt",
@@ -2473,6 +2664,7 @@
       chunkOverlapInput.value = recipe.chunkOverlap;
       includePatternInput.value = recipe.includePattern;
       excludePatternInput.value = recipe.excludePattern;
+      if (followPaginationInput) followPaginationInput.checked = Boolean(recipe.followPagination);
 
       updateSetupSummary();
       showToast(`Applied preset recipe: ${btn.closest(".recipe-card").querySelector("h3").textContent}`, "success");

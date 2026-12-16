@@ -478,7 +478,94 @@
                       </div>
                       <div class="toggle-info">
                         <span class="toggle-title">Force JavaScript rendering</span>
-                        <span class="toggle-desc">Render every page with Playwright instead of using the fallback heuristic.</span>
+                        <span class="toggle-desc">Render every page with Playwright headless Chromium instead of fast static HTTP.</span>
+                      </div>
+                    </label>
+
+                    <label class="toggle-card">
+                      <input type="checkbox" id="autoRenderJsInput" role="switch" aria-checked="false" />
+                      <div class="toggle-track">
+                        <span class="toggle-thumb"></span>
+                      </div>
+                      <div class="toggle-info">
+                        <span class="toggle-title">Auto-detect SPA shells</span>
+                        <span class="toggle-desc">Automatically fall back to Playwright when static HTML looks like an empty JS shell.</span>
+                      </div>
+                    </label>
+
+                    <label class="toggle-card">
+                      <input type="checkbox" id="blockAssetsInput" checked role="switch" aria-checked="true" />
+                      <div class="toggle-track">
+                        <span class="toggle-thumb"></span>
+                      </div>
+                      <div class="toggle-info">
+                        <span class="toggle-title">Block heavy assets &amp; analytics</span>
+                        <span class="toggle-desc">Abort images, fonts, media, and analytics scripts during browser rendering for speed.</span>
+                      </div>
+                    </label>
+
+                    <div class="form-layout-grid">
+                      <div class="input-block">
+                        <label for="waitUntilInput" class="input-label">Browser Wait Condition</label>
+                        <select id="waitUntilInput" class="custom-input">
+                          <option value="domcontentloaded" selected>DOM Content Loaded (Fast)</option>
+                          <option value="networkidle">Network Idle</option>
+                          <option value="load">Full Window Load</option>
+                          <option value="commit">Navigation Commit</option>
+                        </select>
+                      </div>
+                      <div class="input-block">
+                        <label for="waitForSelectorInput" class="input-label">Wait for Selector (Optional)</label>
+                        <input type="text" id="waitForSelectorInput" class="custom-input" placeholder="e.g. .product-list, #app-loaded" spellcheck="false" />
+                      </div>
+                    </div>
+
+                    <div class="input-block">
+                      <label for="renderTimeoutMsInput" class="input-label">Render Timeout (ms)</label>
+                      <input type="number" id="renderTimeoutMsInput" class="custom-input" min="500" max="120000" step="500" value="15000" />
+                    </div>
+
+                    <label class="toggle-card">
+                      <input type="checkbox" id="followPaginationInput" role="switch" aria-checked="false" />
+                      <div class="toggle-track">
+                        <span class="toggle-thumb"></span>
+                      </div>
+                      <div class="toggle-info">
+                        <span class="toggle-title">Follow pagination</span>
+                        <span class="toggle-desc">Detect next-page links/buttons and URL page-parameter patterns across multi-page listings.</span>
+                      </div>
+                    </label>
+
+                    <div class="form-layout-grid">
+                      <div class="input-block">
+                        <label for="paginationPatternInput" class="input-label">Page Parameter / URL Pattern (Optional)</label>
+                        <input type="text" id="paginationPatternInput" class="custom-input" placeholder="?page={page} or page" spellcheck="false" />
+                      </div>
+                      <div class="input-block">
+                        <label for="nextPageSelectorInput" class="input-label">Next-Page Selector (Optional)</label>
+                        <input type="text" id="nextPageSelectorInput" class="custom-input" placeholder="a.next, button.load-more" spellcheck="false" />
+                      </div>
+                    </div>
+
+                    <div class="form-layout-grid">
+                      <div class="input-block">
+                        <label for="maxPaginationPagesInput" class="input-label">Max Pagination Pages (0 = max pages)</label>
+                        <input type="number" id="maxPaginationPagesInput" class="custom-input" min="0" max="5000" value="0" />
+                      </div>
+                      <div class="input-block">
+                        <label for="maxScrollsInput" class="input-label">Max Infinite Scrolls</label>
+                        <input type="number" id="maxScrollsInput" class="custom-input" min="1" max="50" value="10" />
+                      </div>
+                    </div>
+
+                    <label class="toggle-card">
+                      <input type="checkbox" id="infiniteScrollInput" role="switch" aria-checked="false" />
+                      <div class="toggle-track">
+                        <span class="toggle-thumb"></span>
+                      </div>
+                      <div class="toggle-info">
+                        <span class="toggle-title">Infinite scroll (Playwright)</span>
+                        <span class="toggle-desc">Auto-scroll pages to load lazy-loaded items before extraction.</span>
                       </div>
                     </label>
 
@@ -519,6 +606,26 @@
                         <input type="text" id="proxyInput" class="custom-input" placeholder="http://127.0.0.1:8080 or socks5://..." spellcheck="false" />
                       </div>
                     </div>
+                    <div class="form-layout-grid">
+                      <div class="input-block">
+                        <label for="proxyPoolInput" class="input-label">Proxy Pool (Optional, comma or newline separated)</label>
+                        <textarea id="proxyPoolInput" class="custom-input" rows="2" placeholder="http://proxy1:8080&#10;http://proxy2:8080" spellcheck="false"></textarea>
+                      </div>
+                      <div class="input-block">
+                        <label for="perDomainConcurrencyInput" class="input-label">Max Concurrent per Domain (0 = unlimited)</label>
+                        <input type="number" id="perDomainConcurrencyInput" class="custom-input" min="0" max="50" value="0" />
+                      </div>
+                    </div>
+                    <label class="toggle-card">
+                      <input type="checkbox" id="rotateUaInput" role="switch" aria-checked="false" />
+                      <div class="toggle-track">
+                        <span class="toggle-thumb"></span>
+                      </div>
+                      <div class="toggle-info">
+                        <span class="toggle-title">Rotate User-Agent headers</span>
+                        <span class="toggle-desc">Cycle modern browser User-Agent strings across requests and retries.</span>
+                      </div>
+                    </label>
                   </div>
                 </div>
 
@@ -754,8 +861,8 @@
 
                     <div class="input-block">
                       <label for="schemaInput" class="input-label">Schema Fields (Optional JSON)</label>
-                      <textarea id="schemaInput" class="custom-input" rows="5" spellcheck="false" placeholder='{"title": "h1", "price": {"selector": ".price", "attr": "content"}, "images": {"selector": ".gallery img", "attr": "src", "all": true}}'></textarea>
-                      <p class="input-desc">Map custom field names to CSS or XPath selectors. Use <code>attr</code> to read an attribute and <code>all: true</code> to collect every match. Extracted values are saved in the <code>schema</code> field.</p>
+                      <textarea id="schemaInput" class="custom-input" rows="5" spellcheck="false" placeholder='{"items": {"selector": ".card", "fields": {"title": "h2", "price": {"selector": ".price", "clean": "price"}, "url": {"selector": "a", "attr": "href"}}}}'></textarea>
+                      <p class="input-desc">Map custom field names to CSS or XPath selectors. Use <code>attr</code> (<code>text</code>, <code>href</code>, <code>src</code>, <code>data-*</code>), <code>all: true</code>, <code>clean</code> (<code>trim</code>, <code>price</code>, <code>date</code>), and nested <code>fields</code> for multi-record item repeaters.</p>
                     </div>
                   </div>
                 </div>
@@ -1156,6 +1263,23 @@
                 </div>
                 <div class="telemetry-sub">Session avg <span id="monitorRateAvgVal">0.0</span> p/s</div>
               </div>
+
+              <div class="telemetry-card telemetry-card-velocity">
+                <div class="telemetry-head">
+                  <span class="telemetry-label">Media / Second</span>
+                  <span class="telemetry-peak" id="monitorMediaRatePeakVal">peak 0.0 m/s</span>
+                </div>
+                <div class="telemetry-val telemetry-velocity-val">
+                  <span id="monitorMediaRateVal">0.0</span>
+                  <span class="telemetry-velocity-unit">m/s</span>
+                </div>
+                <div class="telemetry-sparkline-wrap">
+                  <svg class="telemetry-sparkline" viewBox="0 0 100 24" preserveAspectRatio="none" role="img" aria-label="Media downloads per second during the current session">
+                    <polyline id="monitorMediaRateSparkline" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke" points="0,22 100,22" />
+                  </svg>
+                </div>
+                <div class="telemetry-sub">Session avg <span id="monitorMediaRateAvgVal">0.0</span> m/s</div>
+              </div>
             </div>
 
             <!-- Active URL Ticker Box -->
@@ -1173,8 +1297,8 @@
             <div class="card" id="dlqCard" style="display: none;">
               <div class="card-header">
                 <div class="card-title-group">
-                  <h2 class="card-title">Failed URLs (Dead-Letter Queue)</h2>
-                  <span class="card-hint" id="dlqStatusText">No failures recorded</span>
+                  <h2 class="card-title">Failed URLs &amp; Error Diagnostics</h2>
+                  <span class="card-hint" id="dlqStatusText">No failures or selector warnings recorded</span>
                 </div>
                 <div class="terminal-toolbar">
                   <button type="button" id="refreshDlqBtn" class="btn btn-secondary btn-sm">Refresh</button>
@@ -1275,6 +1399,8 @@
                     </svg>
                     <span>Download ZIP</span>
                   </button>
+                  <button type="button" id="exportJsonCatalogBtn" class="btn btn-secondary btn-sm">Export JSON</button>
+                  <button type="button" id="exportCsvCatalogBtn" class="btn btn-secondary btn-sm">Export CSV</button>
                 </div>
               </div>
 
@@ -1375,6 +1501,8 @@
                     </svg>
                     <span>Download ZIP</span>
                   </button>
+                  <button type="button" id="exportJsonOutputBtn" class="btn btn-secondary btn-sm">Export JSON</button>
+                  <button type="button" id="exportCsvOutputBtn" class="btn btn-secondary btn-sm">Export CSV</button>
                   <button type="button" id="clearOutputBtn" class="btn btn-outline-danger btn-sm">
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                       <polyline points="3 6 5 6 21 6"/>
