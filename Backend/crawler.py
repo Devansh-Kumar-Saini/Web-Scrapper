@@ -29,7 +29,7 @@ try:
     from .fetcher import Fetcher, FetchError, NonHtmlContent, RobotsDisallowed
     from .filters import URLFilter
     from .renderer import PlaywrightRenderer
-    from .retry import CATEGORY_STOPPED, RetryPolicy, classify_error
+    from .retry import RetryPolicy, classify_error
     from .sitemap import discover_sitemap_urls, fetch_sitemap_entries, fetch_sitemap_urls
     from .state import CrawlStore, DeltaCache
 except ImportError:  # pragma: no cover - direct script execution
@@ -45,7 +45,7 @@ except ImportError:  # pragma: no cover - direct script execution
     from fetcher import Fetcher, FetchError, NonHtmlContent, RobotsDisallowed
     from filters import URLFilter
     from renderer import PlaywrightRenderer
-    from retry import CATEGORY_STOPPED, RetryPolicy, classify_error
+    from retry import RetryPolicy, classify_error
     from sitemap import discover_sitemap_urls, fetch_sitemap_entries, fetch_sitemap_urls
     from state import CrawlStore, DeltaCache
 
@@ -551,12 +551,39 @@ class Crawler:
         self.renderer = renderer or PlaywrightRenderer(logger)
         self._render_lock = threading.Lock()
         self.skipped_reasons: list[str] = []
+        self.failures: list[dict[str, Any]] = []
+        self.status_codes: dict[str, int] = {}
 
     # --- bookkeeping ---------------------------------------------------------
 
     def _stat(self, name: str, amount: int = 1) -> None:
         with self._stats_lock:
             self.stats[name] = int(self.stats.get(name, 0)) + amount
+
+    def _record_status_code(self, status_code: int | None) -> None:
+        if not status_code:
+            return
+        key = str(int(status_code))
+        with self._stats_lock:
+            self.status_codes[key] = int(self.status_codes.get(key, 0)) + 1
+
+    def _record_failure(self, outcome: dict[str, Any], attempts: int = 1) -> None:
+        self._stat("pages_failed")
+        entry = {
+            "url": str(outcome.get("url") or ""),
+            "depth": int(outcome.get("depth", 0) or 0),
+            "error_category": str(outcome.get("error_type") or "unknown"),
+            "status_code": outcome.get("status_code"),
+            "message": str(outcome.get("message") or ""),
+            "attempts": attempts,
+        }
+        with self._stats_lock:
+            self.failures.append(entry)
+        if self.on_failure is not None:
+            try:
+                self.on_failure(entry)
+            except Exception as cb_exc:  # pragma: no cover - user callback
+                self.logger.debug("Failure callback raised: %s", cb_exc)
 
     def _render(self, url: str) -> str | None:
         """Render a JavaScript page locally when its HTTP body has no text."""
@@ -771,6 +798,8 @@ class Crawler:
         except FetchError as exc:
             if self.stop_event and self.stop_event.is_set():
                 return {"kind": "stopped", "url": url, "requested_url": req_url}
+            status_code = getattr(exc, "status_code", None)
+            self._record_status_code(status_code)
             with self._stats_lock:
                 self.skipped_reasons.append(f"request failure: {url}")
             self.logger.warning("Request failed for %s: %s", url, exc)
@@ -781,13 +810,14 @@ class Crawler:
                 "depth": depth,
                 "error_type": getattr(exc, "error_type", None) or classify_error(exc),
                 "message": str(exc),
-                "status_code": getattr(exc, "status_code", None),
+                "status_code": status_code,
                 "retry_after": getattr(exc, "retry_after", None),
             }
 
         self._stat("fetched")
         final_url = normalize_url(result.final_url)
         status_code = int(getattr(result, "status_code", 0) or 0)
+        self._record_status_code(status_code or 200)
         cached = self.delta_cache.get(final_url) if self.delta and self.delta_cache else None
 
         if getattr(result, "not_modified", False):
@@ -1107,6 +1137,9 @@ class Crawler:
             outcome = self._fetch_outcome(url, depth, seed_domains, via_html_pagination=via_html)
             if outcome["kind"] == "stopped":
                 break
+            if outcome["kind"] == "failed":
+                self._record_failure(outcome)
+                continue
             accepted = self._accept_outcome(
                 outcome,
                 is_pagination=is_pagination,
@@ -1211,6 +1244,10 @@ class Crawler:
                                 self.logger.warning("Worker task error: %s", exc)
                                 outcome = {"kind": "failed", "url": "", "error_type": "other", "message": str(exc)}
                                 is_pagination = False
+
+                            if outcome.get("kind") == "failed":
+                                self._record_failure(outcome)
+                                continue
 
                             accepted = self._accept_outcome(
                                 outcome,
@@ -1437,15 +1474,17 @@ class Crawler:
                 return
             self._stat("pages_failed")
             self.logger.warning("Adding %s to the dead-letter queue (%s)", claimed["url"], error_type)
+            page_entry = {
+                "url": claimed["url"],
+                "depth": depth,
+                "error_category": error_type,
+                "status_code": outcome.get("status_code"),
+                "message": str(outcome.get("message", "")),
+                "attempts": attempts,
+            }
+            with self._stats_lock:
+                self.failures.append(page_entry)
             if self.on_failure is not None:
-                page_entry = {
-                    "url": claimed["url"],
-                    "depth": depth,
-                    "error_category": error_type,
-                    "status_code": outcome.get("status_code"),
-                    "message": str(outcome.get("message", "")),
-                    "attempts": attempts,
-                }
                 try:
                     self.on_failure(page_entry)
                 except Exception as cb_exc:  # pragma: no cover - user callback

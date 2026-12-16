@@ -44,6 +44,7 @@ _ROW_FIELDS = (
     "headings",
     "chunks",
     "schema",
+    "media",
 )
 
 _SQLITE_SCHEMA = """
@@ -67,7 +68,8 @@ CREATE TABLE IF NOT EXISTS pages (
     images TEXT,
     headings TEXT,
     chunks TEXT,
-    schema TEXT
+    schema TEXT,
+    media TEXT
 )
 """
 
@@ -94,6 +96,7 @@ def _document_row(document: PageContent, depth: int, scraped_at: str) -> dict[st
         "headings": json.dumps(document.headings, ensure_ascii=False),
         "chunks": json.dumps(document.chunks, ensure_ascii=False),
         "schema": json.dumps(document.schema, ensure_ascii=False),
+        "media": json.dumps(document.media, ensure_ascii=False),
     }
 
 
@@ -197,6 +200,12 @@ class OutputWriter:
             connection.execute("PRAGMA journal_mode=WAL")
             connection.execute("PRAGMA synchronous=NORMAL")
             connection.execute(_SQLITE_SCHEMA)
+            cols = {row[1] for row in connection.execute("PRAGMA table_info(pages)").fetchall()}
+            int_cols = {"depth", "status_code", "word_count", "selector_matched"}
+            for field_name in _ROW_FIELDS:
+                if field_name not in cols:
+                    col_type = "INTEGER" if field_name in int_cols else "TEXT"
+                    connection.execute(f"ALTER TABLE pages ADD COLUMN {field_name} {col_type}")
             connection.commit()
             self._sqlite_connection = connection
         return self._sqlite_connection

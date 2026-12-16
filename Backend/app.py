@@ -25,7 +25,7 @@ from flask import Flask, Response, jsonify, request, send_file
 try:
     from .config import DEFAULT_MAX_PAGES, MAX_DEPTH, REQUEST_DELAY_SECONDS
     from .crawler import Crawler
-    from .exporter import build_results_zip
+    from .exporter import build_results_zip, export_dataset
     from .exporter import normalize_format as normalize_download_format
     from .extractor import PageContent, extract_structured, parse_schema, validate_selectors
     from .fetcher import FetchError, NonHtmlContent, RobotsDisallowed
@@ -39,7 +39,7 @@ try:
 except ImportError:
     from config import DEFAULT_MAX_PAGES, MAX_DEPTH, REQUEST_DELAY_SECONDS
     from crawler import Crawler
-    from exporter import build_results_zip
+    from exporter import build_results_zip, export_dataset
     from exporter import normalize_format as normalize_download_format
     from extractor import PageContent, extract_structured, parse_schema, validate_selectors
     from fetcher import FetchError, NonHtmlContent, RobotsDisallowed
@@ -259,6 +259,11 @@ class JobState:
     pages_crawled: int = 0
     pages_saved: int = 0
     pages_skipped: int = 0
+    pages_failed: int = 0
+    items_extracted: int = 0
+    status_codes: dict[str, int] = field(default_factory=dict)
+    error_summary: dict[str, int] = field(default_factory=dict)
+    selector_warnings: list[dict[str, Any]] = field(default_factory=list)
     current_url: str = ""
     current_depth: int = 0
     error_message: str | None = None
@@ -348,6 +353,11 @@ class JobManager:
                 "pages_crawled": self.state.pages_crawled,
                 "pages_saved": self.state.pages_saved,
                 "pages_skipped": self.state.pages_skipped,
+                "pages_failed": self.state.pages_failed,
+                "items_extracted": self.state.items_extracted,
+                "status_codes": dict(self.state.status_codes),
+                "error_summary": dict(self.state.error_summary),
+                "selector_warnings_count": len(self.state.selector_warnings),
                 "media_extracted": self.state.media_extracted,
                 "media_downloaded": self.state.media_downloaded,
                 "elapsed_seconds": round(elapsed, 2),
@@ -877,6 +887,16 @@ class JobManager:
 
         ui_handler = UIBridgeLogHandler(self)
         logger.addHandler(ui_handler)
+        logger.propagate = False
+
+        def _wlog(level: str, msg: str) -> None:
+            lvl = level.upper()
+            if lvl in {"WARN", "WARNING"}:
+                logger.warning(msg)
+            elif lvl in {"ERROR", "CRITICAL", "FATAL"}:
+                logger.error(msg)
+            else:
+                logger.info(msg)
 
         self.log("INFO", f"Starting scrape for {len(urls)} seed URL(s) to {output_dir_str}")
         self.log(
@@ -949,11 +969,62 @@ class JobManager:
         )
 
         def _on_failure(entry: dict[str, Any]) -> None:
-            self.log(
-                "WARN",
-                f"Moved to DLQ [{entry.get('error_category')}] {entry.get('url')}: {entry.get('message')}",
+            cat = str(entry.get("error_category") or "unknown")
+            status_code = entry.get("status_code")
+            status_tag = f" HTTP {status_code}" if status_code else ""
+            with self.lock:
+                self.state.pages_failed += 1
+                self.state.error_summary[cat] = int(self.state.error_summary.get(cat, 0)) + 1
+                if status_code:
+                    sc_key = str(status_code)
+                    self.state.status_codes[sc_key] = int(self.state.status_codes.get(sc_key, 0)) + 1
+                if len(self.state.failures) < 1000:
+                    self.state.failures.append(dict(entry))
+            _wlog(
+                "ERROR",
+                f"FAILED {entry.get('url')} [{cat}{status_tag}]: {entry.get('message')}",
             )
-            self.broadcast("dlq", entry)
+            if dlq:
+                self.broadcast("dlq", entry)
+
+        def _write_run_log(snapshot_data: dict[str, Any]) -> None:
+            if dry_run:
+                return
+            run_log_payload = {
+                "job_id": snapshot_data.get("job_id", ""),
+                "status": snapshot_data.get("status", ""),
+                "started_at": snapshot_data.get("started_at_iso", ""),
+                "finished_at": snapshot_data.get("finished_at_iso", ""),
+                "elapsed_seconds": snapshot_data.get("elapsed_seconds", 0.0),
+                "config": {
+                    "urls": list(snapshot_data.get("urls") or []),
+                    "depth": snapshot_data.get("depth", 0),
+                    "max_pages": snapshot_data.get("max_pages", 0),
+                    "output_format": snapshot_data.get("output_format", "txt"),
+                    "target_selector": snapshot_data.get("target_selector", ""),
+                    "schema": snapshot_data.get("schema", {}),
+                },
+                "summary": {
+                    "pages_visited": snapshot_data.get("pages_crawled", 0),
+                    "pages_succeeded": snapshot_data.get("pages_saved", 0),
+                    "pages_skipped": snapshot_data.get("pages_skipped", 0),
+                    "pages_failed": snapshot_data.get("pages_failed", 0),
+                    "items_extracted": snapshot_data.get("items_extracted", 0),
+                    "status_codes": dict(snapshot_data.get("status_codes") or {}),
+                    "error_summary": dict(snapshot_data.get("error_summary") or {}),
+                },
+                "succeeded_urls": list(snapshot_data.get("recent_pages") or []),
+                "failed_urls": list(snapshot_data.get("failures") or []),
+                "selector_warnings": list(snapshot_data.get("selector_warnings") or []),
+                "logs": list(snapshot_data.get("logs") or []),
+            }
+            try:
+                (out_path / "run_log.json").write_text(
+                    json.dumps(run_log_payload, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+            except Exception as log_exc:
+                logger.debug("Could not write run_log.json: %s", log_exc)
 
         crawler = Crawler(
             max_depth=depth,
@@ -985,7 +1056,7 @@ class JobManager:
             resume=resume,
             max_retries=max_retries,
             adaptive_delay=adaptive_rate_limit,
-            on_failure=_on_failure if dlq else None,
+            on_failure=_on_failure,
         )
 
         if store is not None:
@@ -1152,11 +1223,58 @@ class JobManager:
                             })
                             self.broadcast("stats", self.get_stats())
 
+                    page_status = int(getattr(page, "status_code", 0) or getattr(document, "status_code", 0) or 200)
+                    schema_vals = getattr(document, "schema", None) or {}
+                    missing_fields = [
+                        k for k, v in schema_vals.items() if v is None or v == []
+                    ] if schema else []
+                    list_item_count = sum(len(v) for v in schema_vals.values() if isinstance(v, list))
+                    extracted_items = list_item_count if list_item_count > 0 else (1 if (document.word_count or schema_vals) else 0)
+                    sel_matched = bool(getattr(document, "selector_matched", True))
+
+                    with self.lock:
+                        sc_key = str(page_status)
+                        self.state.status_codes[sc_key] = int(self.state.status_codes.get(sc_key, 0)) + 1
+                        self.state.items_extracted += extracted_items
+                        if target_selector and not sel_matched:
+                            self.state.error_summary["selector_unmatched"] = int(
+                                self.state.error_summary.get("selector_unmatched", 0)
+                            ) + 1
+                            if len(self.state.selector_warnings) < 300:
+                                self.state.selector_warnings.append({
+                                    "url": page.url,
+                                    "type": "selector_unmatched",
+                                    "selector": target_selector,
+                                    "message": f"Target selector '{target_selector}' matched 0 elements",
+                                })
+                        if missing_fields:
+                            self.state.error_summary["schema_missing_fields"] = int(
+                                self.state.error_summary.get("schema_missing_fields", 0)
+                            ) + 1
+                            if len(self.state.selector_warnings) < 300:
+                                self.state.selector_warnings.append({
+                                    "url": page.url,
+                                    "type": "schema_missing_fields",
+                                    "missing_fields": missing_fields,
+                                    "message": f"Schema field(s) matched nothing: {', '.join(missing_fields)}",
+                                })
+
+                    if target_selector and not sel_matched:
+                        _wlog(
+                            "WARN",
+                            f"[depth {page.depth}] Selector '{target_selector}' matched 0 elements on {page.url}",
+                        )
+                    if missing_fields:
+                        _wlog(
+                            "WARN",
+                            f"[depth {page.depth}] Schema field(s) {', '.join(missing_fields)} matched nothing on {page.url}",
+                        )
+
                     if media_only:
                         writer.save_document(document, page.depth)
                         with self.lock:
                             self.state.pages_saved += 1
-                        self.log("INFO", f"[depth {page.depth}] Scanned {page.url} (media-only mode)")
+                        _wlog("INFO", f"[depth {page.depth}] OK ({page_status}) Scanned {page.url} (media-only mode)")
                         self.broadcast("stats", self.get_stats())
                     else:
                         filename = writer.save_document(document, page.depth)
@@ -1171,6 +1289,10 @@ class JobManager:
                             "title": title,
                             "depth": page.depth,
                             "bytes": file_size,
+                            "status_code": page_status,
+                            "selector_matched": sel_matched,
+                            "missing_schema_fields": missing_fields,
+                            "items_extracted": extracted_items,
                             "format": output_format,
                             "saved_at": datetime.now(timezone.utc).strftime("%H:%M:%S"),
                         }
@@ -1181,7 +1303,7 @@ class JobManager:
                             if len(self.state.recent_pages) > 300:
                                 self.state.recent_pages.pop(0)
 
-                        self.log("INFO", f"[depth {page.depth}] Saved {page.url} -> {filename} ({file_size} bytes)")
+                        _wlog("INFO", f"[depth {page.depth}] OK ({page_status}) Saved {page.url} -> {filename} ({file_size} bytes)")
                         self.broadcast("page_saved", page_info)
                         now_stats = time.monotonic()
                         if now_stats - last_stats_broadcast >= 0.25:
@@ -1223,24 +1345,43 @@ class JobManager:
                 self.state.finished_at = time.monotonic()
                 self.state.finished_at_iso = datetime.now(timezone.utc).isoformat()
                 self.state.status = "stopped" if stopped else "completed"
-                self.state.failures = failure_rows
+                if failure_rows:
+                    self.state.failures = failure_rows
+                    self.state.pages_failed = max(self.state.pages_failed, len(failure_rows))
+                elif not self.state.failures and isinstance(getattr(crawler, "failures", None), list):
+                    self.state.failures = list(crawler.failures)
+                    self.state.pages_failed = max(self.state.pages_failed, len(self.state.failures))
+                if isinstance(getattr(crawler, "status_codes", None), dict):
+                    for k, v in crawler.status_codes.items():
+                        self.state.status_codes.setdefault(k, v)
                 self.state.queue_stats = queue_snapshot
                 saved_count = self.state.pages_saved
+                failed_count = self.state.pages_failed
+                items_count = self.state.items_extracted
+                status_summary = dict(self.state.status_codes)
+                warn_count = len(self.state.selector_warnings)
 
             if stopped:
-                self.log(
+                _wlog(
                     "WARN",
                     f"Crawl stopped by user. Progress saved: {saved_count} page(s), "
                     f"{len(media_collector.items) if media_collector else 0} media asset(s).",
                 )
                 if store is not None:
-                    self.log(
+                    _wlog(
                         "INFO",
                         f"Resume later from the UI with job id '{job_id}'.",
                     )
             else:
-                self.log("INFO", f"Crawl completed successfully! Saved {saved_count} pages.")
-            if failure_rows:
+                _wlog("INFO", f"Crawl completed successfully! Saved {saved_count} pages.")
+            _wlog(
+                "INFO" if failed_count == 0 and warn_count == 0 else "WARN",
+                f"Run summary: visited={self.state.pages_crawled}, succeeded={saved_count}, "
+                f"failed={failed_count}, skipped={self.state.pages_skipped}, "
+                f"items={items_count}, status_codes={status_summary or {'none': 0}}, "
+                f"selector_warnings={warn_count}",
+            )
+            if failure_rows and dlq:
                 self.log(
                     "WARN",
                     f"Dead-letter queue contains {len(failure_rows)} URL(s). Retry them from the Live Monitor.",
@@ -1269,7 +1410,9 @@ class JobManager:
             file_handler.close()
             try:
                 if store is not None and job_id:
-                    self.state.failures = store.failures(job_id)
+                    rows = store.failures(job_id)
+                    if rows:
+                        self.state.failures = rows
                     self.state.queue_stats = store.queue_stats(job_id)
             except Exception:
                 pass
@@ -1284,6 +1427,7 @@ class JobManager:
                 if stopped and self.state.status != "failed":
                     self.state.status = "stopped"
             snap = self.get_snapshot()
+            _write_run_log(snap)
             self.broadcast("stats", snap)
             self.broadcast("status", snap)
             if stopped:
@@ -1807,6 +1951,43 @@ def api_scrape_reset() -> Any:
     return jsonify({"status": "reset", "snapshot": job_manager.get_snapshot()})
 
 
+@app.route("/api/scrape/logs", methods=["GET"])
+def api_scrape_logs() -> Any:
+    """Return structured run metadata, succeeded/failed URLs, selector warnings, and logs."""
+    raw_dir = request.args.get("output_dir", "")
+    if raw_dir:
+        out_path = _resolve_output_dir(raw_dir)
+        run_log_path = out_path / "run_log.json"
+        if run_log_path.is_file():
+            try:
+                data = json.loads(run_log_path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return jsonify(data)
+            except (OSError, ValueError):
+                pass
+    snap = job_manager.get_snapshot()
+    return jsonify({
+        "job_id": snap.get("job_id", ""),
+        "status": snap.get("status", "idle"),
+        "started_at": snap.get("started_at_iso", ""),
+        "finished_at": snap.get("finished_at_iso", ""),
+        "elapsed_seconds": snap.get("elapsed_seconds", 0.0),
+        "summary": {
+            "pages_visited": snap.get("pages_crawled", 0),
+            "pages_succeeded": snap.get("pages_saved", 0),
+            "pages_skipped": snap.get("pages_skipped", 0),
+            "pages_failed": snap.get("pages_failed", 0),
+            "items_extracted": snap.get("items_extracted", 0),
+            "status_codes": dict(snap.get("status_codes") or {}),
+            "error_summary": dict(snap.get("error_summary") or {}),
+        },
+        "succeeded_urls": list(snap.get("recent_pages") or []),
+        "failed_urls": list(snap.get("failures") or []),
+        "selector_warnings": list(snap.get("selector_warnings") or []),
+        "logs": list(snap.get("logs") or []),
+    })
+
+
 @app.route("/api/scrape/logs/clear", methods=["POST"])
 def api_scrape_logs_clear() -> Any:
     job_manager.clear_logs()
@@ -1866,7 +2047,7 @@ def api_results() -> Any:
         seen_names: set[str] = set()
         for pattern in ("*.txt", "*.md", "*.json", "*.jsonl", "*.csv", "*.db"):
             for f in sorted(out_path.glob(pattern)):
-                if f.name in {"scrape_log.txt", "index.json"} or f.name in seen_names:
+                if f.name in {"scrape_log.txt", "index.json", "run_log.json"} or f.name in seen_names:
                     continue
                 seen_names.add(f.name)
                 pages.append({
@@ -2125,6 +2306,35 @@ def api_results_download() -> Any:
         mimetype="application/zip",
         as_attachment=True,
         download_name=f"scraped_pages_{timestamp}{suffix}.zip",
+    )
+    response.headers["Access-Control-Expose-Headers"] = "Content-Disposition"
+    return response
+
+
+@app.route("/api/results/export", methods=["GET"])
+def api_results_export() -> Any:
+    """Download all scraped records directly as a valid JSON, CSV, or JSONL file."""
+    out_path = _resolve_output_dir(request.args.get("output_dir", "./output"))
+    if not out_path.exists() or not out_path.is_dir():
+        return jsonify({"error": "Output directory does not exist."}), 404
+
+    raw_format = request.args.get("format", "json")
+    try:
+        payload, mimetype, ext = export_dataset(out_path, raw_format)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except FileNotFoundError as exc:
+        return jsonify({"error": str(exc)}), 404
+    except Exception as exc:  # pragma: no cover - defensive
+        app.logger.exception("Failed to export dataset for %s", out_path)
+        return jsonify({"error": f"Failed to export dataset: {exc}"}), 500
+
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    response = send_file(
+        io.BytesIO(payload),
+        mimetype=mimetype,
+        as_attachment=True,
+        download_name=f"scraped_data_{timestamp}.{ext}",
     )
     response.headers["Access-Control-Expose-Headers"] = "Content-Disposition"
     return response

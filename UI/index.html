@@ -1217,8 +1217,8 @@
             <div class="card" id="dlqCard" style="display: none;">
               <div class="card-header">
                 <div class="card-title-group">
-                  <h2 class="card-title">Failed URLs (Dead-Letter Queue)</h2>
-                  <span class="card-hint" id="dlqStatusText">No failures recorded</span>
+                  <h2 class="card-title">Failed URLs &amp; Error Diagnostics</h2>
+                  <span class="card-hint" id="dlqStatusText">No failures or selector warnings recorded</span>
                 </div>
                 <div class="terminal-toolbar">
                   <button type="button" id="refreshDlqBtn" class="btn btn-secondary btn-sm">Refresh</button>
@@ -1319,6 +1319,8 @@
                     </svg>
                     <span>Download ZIP</span>
                   </button>
+                  <button type="button" id="exportJsonCatalogBtn" class="btn btn-secondary btn-sm">Export JSON</button>
+                  <button type="button" id="exportCsvCatalogBtn" class="btn btn-secondary btn-sm">Export CSV</button>
                 </div>
               </div>
 
@@ -1419,6 +1421,8 @@
                     </svg>
                     <span>Download ZIP</span>
                   </button>
+                  <button type="button" id="exportJsonOutputBtn" class="btn btn-secondary btn-sm">Export JSON</button>
+                  <button type="button" id="exportCsvOutputBtn" class="btn btn-secondary btn-sm">Export CSV</button>
                   <button type="button" id="clearOutputBtn" class="btn btn-outline-danger btn-sm">
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                       <polyline points="3 6 5 6 21 6"/>
