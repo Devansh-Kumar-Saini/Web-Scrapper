@@ -31,6 +31,8 @@ def scrape_url(
     output_dir: str | None = None,
     impersonate: str | bool | None = None,
     proxy: str | None = None,
+    proxies: str | list[str] | None = None,
+    rotate_user_agent: bool = False,
     delay: float = 0.0,
     wait_until: str = "domcontentloaded",
     wait_for_selector: str | None = None,
@@ -59,6 +61,8 @@ def scrape_url(
         delay=delay,
         impersonate=impersonate,
         proxy=proxy,
+        proxies=proxies,
+        rotate_user_agent=rotate_user_agent,
     )
     owns_renderer = False
 

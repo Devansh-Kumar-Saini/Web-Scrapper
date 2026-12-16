@@ -8,7 +8,6 @@ failing are temporarily short-circuited so the crawler can move on.
 
 from __future__ import annotations
 
-import math
 import random
 import socket
 import threading
@@ -324,7 +323,7 @@ class AdaptiveRateLimiter:
     def record_throttle(self, domain: str, retry_after: float | None = None) -> float:
         with self._lock:
             current = self._delays.get(domain, self.base_delay)
-            backed_off = max(self.base_delay, current * 2.0)
+            backed_off = max(self.base_delay, current * 2.0) or 0.5
             if retry_after and retry_after > 0:
                 backed_off = max(backed_off, float(retry_after))
             self._delays[domain] = min(self.max_delay, backed_off)

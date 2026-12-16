@@ -606,6 +606,26 @@
                         <input type="text" id="proxyInput" class="custom-input" placeholder="http://127.0.0.1:8080 or socks5://..." spellcheck="false" />
                       </div>
                     </div>
+                    <div class="form-layout-grid">
+                      <div class="input-block">
+                        <label for="proxyPoolInput" class="input-label">Proxy Pool (Optional, comma or newline separated)</label>
+                        <textarea id="proxyPoolInput" class="custom-input" rows="2" placeholder="http://proxy1:8080&#10;http://proxy2:8080" spellcheck="false"></textarea>
+                      </div>
+                      <div class="input-block">
+                        <label for="perDomainConcurrencyInput" class="input-label">Max Concurrent per Domain (0 = unlimited)</label>
+                        <input type="number" id="perDomainConcurrencyInput" class="custom-input" min="0" max="50" value="0" />
+                      </div>
+                    </div>
+                    <label class="toggle-card">
+                      <input type="checkbox" id="rotateUaInput" role="switch" aria-checked="false" />
+                      <div class="toggle-track">
+                        <span class="toggle-thumb"></span>
+                      </div>
+                      <div class="toggle-info">
+                        <span class="toggle-title">Rotate User-Agent headers</span>
+                        <span class="toggle-desc">Cycle modern browser User-Agent strings across requests and retries.</span>
+                      </div>
+                    </label>
                   </div>
                 </div>
 
