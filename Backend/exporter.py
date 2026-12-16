@@ -349,11 +349,62 @@ def build_results_zip(output_dir: Path, target_format: str | None = None) -> byt
         return _zip_paths(export_dir, [path for path in export_dir.rglob("*") if path.is_file()])
 
 
+def extract_table_rows(records: list[dict[str, Any]]) -> tuple[list[str], list[dict[str, Any]]]:
+    """Flatten schema repeaters or schema fields across records into consistent table rows."""
+    rows: list[dict[str, Any]] = []
+    columns: list[str] = ["url", "title"]
+    seen_cols: set[str] = set(columns)
+
+    def _add_col(col: str) -> None:
+        if col not in seen_cols:
+            seen_cols.add(col)
+            columns.append(col)
+
+    for record in records:
+        base_url = str(record.get("url") or "")
+        base_title = str(record.get("title") or "")
+        schema = record.get("schema")
+        if not isinstance(schema, dict) or not schema:
+            rows.append({"url": base_url, "title": base_title})
+            continue
+
+        repeater_keys = [
+            k for k, v in schema.items()
+            if isinstance(v, list) and v and all(isinstance(item, dict) for item in v)
+        ]
+        if repeater_keys:
+            scalar_prefix = {
+                k: v for k, v in schema.items() if k not in repeater_keys
+            }
+            for r_key in repeater_keys:
+                for item in schema[r_key]:
+                    row: dict[str, Any] = {"url": base_url, "title": base_title}
+                    for sk, sv in scalar_prefix.items():
+                        _add_col(sk)
+                        row[sk] = json.dumps(sv, ensure_ascii=False) if isinstance(sv, (dict, list)) else ("" if sv is None else sv)
+                    for fk, fv in item.items():
+                        _add_col(fk)
+                        row[fk] = json.dumps(fv, ensure_ascii=False) if isinstance(fv, (dict, list)) else ("" if fv is None else fv)
+                    rows.append(row)
+        else:
+            row = {"url": base_url, "title": base_title}
+            for fk, fv in schema.items():
+                _add_col(fk)
+                row[fk] = json.dumps(fv, ensure_ascii=False) if isinstance(fv, (dict, list)) else ("" if fv is None else fv)
+            rows.append(row)
+
+    for row in rows:
+        for col in columns:
+            row.setdefault(col, "")
+    return columns, rows
+
+
 def export_dataset(
     output_dir: Path,
     target_format: str = "json",
     *,
     run_log: dict[str, Any] | None = None,
+    flatten: bool = False,
 ) -> tuple[bytes, str, str]:
     """Export all scraped records in ``output_dir`` as a single JSON, JSONL, or CSV payload.
 
@@ -378,6 +429,22 @@ def export_dataset(
                     effective_log = loaded
             except (OSError, ValueError):
                 effective_log = None
+
+    if flatten:
+        columns, flat_rows = extract_table_rows(records)
+        if fmt == "csv":
+            buf = io.StringIO()
+            writer = csv.DictWriter(buf, fieldnames=columns, quoting=csv.QUOTE_MINIMAL)
+            writer.writeheader()
+            writer.writerows(flat_rows)
+            return buf.getvalue().encode("utf-8"), "text/csv; charset=utf-8", "csv"
+        if fmt == "jsonl":
+            lines = [json.dumps(row, ensure_ascii=False) for row in flat_rows]
+            return ("\n".join(lines) + "\n").encode("utf-8"), "application/x-ndjson; charset=utf-8", "jsonl"
+        payload_obj: dict[str, Any] = {"total_records": len(flat_rows), "records": flat_rows}
+        if effective_log:
+            payload_obj["run_metadata"] = effective_log
+        return (json.dumps(payload_obj, ensure_ascii=False, indent=2) + "\n").encode("utf-8"), "application/json; charset=utf-8", "json"
 
     if fmt == "csv":
         buf = io.StringIO()

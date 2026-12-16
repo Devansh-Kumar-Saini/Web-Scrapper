@@ -80,6 +80,11 @@
   const sitemapInput = document.getElementById("sitemapInput");
   const sitemapUrlInput = document.getElementById("sitemapUrlInput");
   const renderJsInput = document.getElementById("renderJsInput");
+  const autoRenderJsInput = document.getElementById("autoRenderJsInput");
+  const blockAssetsInput = document.getElementById("blockAssetsInput");
+  const waitUntilInput = document.getElementById("waitUntilInput");
+  const waitForSelectorInput = document.getElementById("waitForSelectorInput");
+  const renderTimeoutMsInput = document.getElementById("renderTimeoutMsInput");
   const followPaginationInput = document.getElementById("followPaginationInput");
   const paginationPatternInput = document.getElementById("paginationPatternInput");
   const nextPageSelectorInput = document.getElementById("nextPageSelectorInput");
@@ -89,6 +94,9 @@
   const dryRunInput = document.getElementById("dryRunInput");
   const impersonateInput = document.getElementById("impersonateInput");
   const proxyInput = document.getElementById("proxyInput");
+  const proxyPoolInput = document.getElementById("proxyPoolInput");
+  const perDomainConcurrencyInput = document.getElementById("perDomainConcurrencyInput");
+  const rotateUaInput = document.getElementById("rotateUaInput");
   const webhookUrlInput = document.getElementById("webhookUrlInput");
   const incrementalInput = document.getElementById("incrementalInput");
   const checkpointInput = document.getElementById("checkpointInput");
@@ -723,6 +731,11 @@
     if (sitemapInput) sitemapInput.checked = false;
     if (sitemapUrlInput) sitemapUrlInput.value = "";
     if (renderJsInput) renderJsInput.checked = false;
+    if (autoRenderJsInput) autoRenderJsInput.checked = false;
+    if (blockAssetsInput) blockAssetsInput.checked = true;
+    if (waitUntilInput) waitUntilInput.value = "domcontentloaded";
+    if (waitForSelectorInput) waitForSelectorInput.value = "";
+    if (renderTimeoutMsInput) renderTimeoutMsInput.value = 15000;
     if (followPaginationInput) followPaginationInput.checked = false;
     if (paginationPatternInput) paginationPatternInput.value = "";
     if (nextPageSelectorInput) nextPageSelectorInput.value = "";
@@ -744,6 +757,11 @@
       if (sidebarOutputLabel) sidebarOutputLabel.textContent = "No folder selected";
     }
     if (webhookUrlInput) webhookUrlInput.value = "";
+    if (impersonateInput) impersonateInput.value = "chrome";
+    if (proxyInput) proxyInput.value = "";
+    if (proxyPoolInput) proxyPoolInput.value = "";
+    if (perDomainConcurrencyInput) perDomainConcurrencyInput.value = 0;
+    if (rotateUaInput) rotateUaInput.checked = false;
     selectorInput.value = "";
     excludeSelectorInput.value = "";
     if (schemaInput) schemaInput.value = "";
@@ -818,6 +836,11 @@
     const concurrency = concurrencyInput ? (parseInt(concurrencyInput.value, 10) || 5) : 5;
     const delay = delayInput ? (parseFloat(delayInput.value) >= 0 ? parseFloat(delayInput.value) : 0.2) : 0.2;
     const renderJs = renderJsInput ? renderJsInput.checked : false;
+    const autoRenderJs = autoRenderJsInput ? autoRenderJsInput.checked : false;
+    const blockAssets = blockAssetsInput ? blockAssetsInput.checked : true;
+    const waitUntil = waitUntilInput ? waitUntilInput.value : "domcontentloaded";
+    const waitForSelector = waitForSelectorInput ? waitForSelectorInput.value.trim() : "";
+    const renderTimeoutMs = renderTimeoutMsInput ? Math.max(500, parseInt(renderTimeoutMsInput.value, 10) || 15000) : 15000;
     const followPagination = followPaginationInput ? followPaginationInput.checked : false;
     const paginationPattern = paginationPatternInput ? paginationPatternInput.value.trim() : "";
     const nextPageSelector = nextPageSelectorInput ? nextPageSelectorInput.value.trim() : "";
@@ -832,6 +855,9 @@
     const dlq = dlqInput ? dlqInput.checked : false;
     const impersonate = impersonateInput ? impersonateInput.value : "chrome";
     const proxy = proxyInput ? proxyInput.value.trim() : "";
+    const proxies = proxyPoolInput ? proxyPoolInput.value.trim() : "";
+    const perDomainConcurrency = perDomainConcurrencyInput ? Math.max(0, parseInt(perDomainConcurrencyInput.value, 10) || 0) : 0;
+    const rotateUserAgent = rotateUaInput ? rotateUaInput.checked : false;
     const webhookUrl = webhookUrlInput ? webhookUrlInput.value.trim() : "";
     const schemaField = parseSchemaField(schemaInput);
     if (schemaField.error) {
@@ -880,6 +906,11 @@
           sitemap,
           sitemap_url: sitemapUrl,
           render_js: renderJs,
+          auto_render_js: autoRenderJs,
+          block_assets: blockAssets,
+          wait_until: waitUntil,
+          wait_for_selector: waitForSelector,
+          render_timeout_ms: renderTimeoutMs,
           follow_pagination: followPagination,
           pagination_pattern: paginationPattern,
           next_page_selector: nextPageSelector,
@@ -889,6 +920,9 @@
           dry_run: dryRun,
           impersonate,
           proxy,
+          proxies,
+          per_domain_concurrency: perDomainConcurrency,
+          rotate_user_agent: rotateUserAgent,
           webhook_url: webhookUrl,
           extract_media: enableMedia,
           media_mode: mediaMode,

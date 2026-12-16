@@ -23,7 +23,14 @@ from flask import Flask, Response, jsonify, request, send_file
 
 # Support relative or package import
 try:
-    from .config import DEFAULT_MAX_PAGES, MAX_DEPTH, REQUEST_DELAY_SECONDS
+    from .config import (
+        DEFAULT_BACKOFF_BASE,
+        DEFAULT_BACKOFF_MAX,
+        DEFAULT_MAX_PAGES,
+        MAX_DEPTH,
+        RENDER_TIMEOUT_MS,
+        REQUEST_DELAY_SECONDS,
+    )
     from .crawler import Crawler
     from .exporter import build_results_zip, export_dataset
     from .exporter import normalize_format as normalize_download_format
@@ -31,13 +38,21 @@ try:
     from .fetcher import FetchError, NonHtmlContent, RobotsDisallowed
     from .filters import parse_patterns, parse_selectors
     from .media import MEDIA_CATEGORIES, MediaCollector, MediaItem, extract_media_from_html, parse_media_types
+    from .renderer import VALID_WAIT_UNTIL
     from .scraper import scrape_url
     from .sitemap import discover_sitemap_urls, fetch_sitemap_urls
     from .state import CrawlStore, DeltaCache, default_state_path
     from .webhook import build_payload, deliver_webhook, validate_webhook_url
     from .writer import OUTPUT_FORMATS, OutputWriter
 except ImportError:
-    from config import DEFAULT_MAX_PAGES, MAX_DEPTH, REQUEST_DELAY_SECONDS
+    from config import (
+        DEFAULT_BACKOFF_BASE,
+        DEFAULT_BACKOFF_MAX,
+        DEFAULT_MAX_PAGES,
+        MAX_DEPTH,
+        RENDER_TIMEOUT_MS,
+        REQUEST_DELAY_SECONDS,
+    )
     from crawler import Crawler
     from exporter import build_results_zip, export_dataset
     from exporter import normalize_format as normalize_download_format
@@ -45,6 +60,7 @@ except ImportError:
     from fetcher import FetchError, NonHtmlContent, RobotsDisallowed
     from filters import parse_patterns, parse_selectors
     from media import MEDIA_CATEGORIES, MediaCollector, MediaItem, extract_media_from_html, parse_media_types
+    from renderer import VALID_WAIT_UNTIL
     from scraper import scrape_url
     from sitemap import discover_sitemap_urls, fetch_sitemap_urls
     from state import CrawlStore, DeltaCache, default_state_path
@@ -220,7 +236,18 @@ class JobState:
     sitemap_url: str = ""
     impersonate: str = "chrome"
     proxy: str = ""
+    proxies: str = ""
+    rotate_user_agent: bool = False
+    per_domain_concurrency: int = 0
+    backoff_base: float = DEFAULT_BACKOFF_BASE
+    backoff_max: float = DEFAULT_BACKOFF_MAX
     render_js: bool = False
+    wait_until: str = "domcontentloaded"
+    wait_for_selector: str = ""
+    wait_timeout_ms: int | None = None
+    render_timeout_ms: int = RENDER_TIMEOUT_MS
+    block_assets: bool = True
+    auto_render_js: bool = False
     follow_pagination: bool = False
     pagination_pattern: str = ""
     next_page_selector: str = ""
@@ -473,7 +500,10 @@ class JobManager:
             "urls", "depth", "max_pages", "same_domain", "output_dir", "output_format",
             "include_patterns", "exclude_patterns", "target_selector", "exclude_selectors",
             "schema", "chunk_size", "chunk_overlap", "respect_robots", "concurrency",
-            "delay", "sitemap", "sitemap_url", "impersonate", "proxy", "render_js",
+            "delay", "sitemap", "sitemap_url", "impersonate", "proxy", "proxies",
+            "rotate_user_agent", "per_domain_concurrency", "backoff_base", "backoff_max",
+            "render_js", "wait_until", "wait_for_selector", "wait_timeout_ms", "render_timeout_ms",
+            "block_assets", "auto_render_js",
             "follow_pagination", "pagination_pattern", "next_page_selector",
             "max_pagination_pages", "infinite_scroll", "max_scrolls", "deduplicate_records",
             "dry_run", "webhook_url", "extract_media", "media_mode", "download_media",
@@ -560,6 +590,17 @@ class JobManager:
         infinite_scroll: bool = False,
         max_scrolls: int = 10,
         deduplicate_records: bool = True,
+        proxies: str = "",
+        rotate_user_agent: bool = False,
+        per_domain_concurrency: int = 0,
+        backoff_base: float = DEFAULT_BACKOFF_BASE,
+        backoff_max: float = DEFAULT_BACKOFF_MAX,
+        wait_until: str = "domcontentloaded",
+        wait_for_selector: str = "",
+        wait_timeout_ms: int | None = None,
+        render_timeout_ms: int = RENDER_TIMEOUT_MS,
+        block_assets: bool = True,
+        auto_render_js: bool = False,
     ) -> tuple[bool, str]:
         with self.lock:
             if self.state.status in {"running", "stopping"}:
@@ -616,7 +657,18 @@ class JobManager:
                 sitemap_url=sitemap_url,
                 impersonate=impersonate or "chrome",
                 proxy=proxy or "",
+                proxies=proxies or "",
+                rotate_user_agent=rotate_user_agent,
+                per_domain_concurrency=per_domain_concurrency,
+                backoff_base=backoff_base,
+                backoff_max=backoff_max,
                 render_js=render_js,
+                wait_until=wait_until,
+                wait_for_selector=wait_for_selector,
+                wait_timeout_ms=wait_timeout_ms,
+                render_timeout_ms=render_timeout_ms,
+                block_assets=block_assets,
+                auto_render_js=auto_render_js,
                 follow_pagination=follow_pagination,
                 pagination_pattern=pagination_pattern,
                 next_page_selector=next_page_selector,
@@ -698,6 +750,17 @@ class JobManager:
                 bool(infinite_scroll),
                 max_scrolls,
                 bool(deduplicate_records),
+                proxies or "",
+                bool(rotate_user_agent),
+                per_domain_concurrency,
+                backoff_base,
+                backoff_max,
+                wait_until,
+                wait_for_selector,
+                wait_timeout_ms,
+                render_timeout_ms,
+                bool(block_assets),
+                bool(auto_render_js),
             ),
             daemon=True,
         )
@@ -781,6 +844,17 @@ class JobManager:
             infinite_scroll=bool(cfg.get("infinite_scroll", False)),
             max_scrolls=int(cfg.get("max_scrolls", 10) or 10),
             deduplicate_records=bool(cfg.get("deduplicate_records", True)),
+            proxies=str(cfg.get("proxies") or ""),
+            rotate_user_agent=bool(cfg.get("rotate_user_agent", False)),
+            per_domain_concurrency=int(cfg.get("per_domain_concurrency", 0) or 0),
+            backoff_base=float(cfg.get("backoff_base", DEFAULT_BACKOFF_BASE) or DEFAULT_BACKOFF_BASE),
+            backoff_max=float(cfg.get("backoff_max", DEFAULT_BACKOFF_MAX) or DEFAULT_BACKOFF_MAX),
+            wait_until=str(cfg.get("wait_until") or "domcontentloaded"),
+            wait_for_selector=str(cfg.get("wait_for_selector") or ""),
+            wait_timeout_ms=cfg.get("wait_timeout_ms"),
+            render_timeout_ms=int(cfg.get("render_timeout_ms", RENDER_TIMEOUT_MS) or RENDER_TIMEOUT_MS),
+            block_assets=bool(cfg.get("block_assets", True)),
+            auto_render_js=bool(cfg.get("auto_render_js", False)),
             dry_run=bool(cfg.get("dry_run", False)),
             webhook_url=str(cfg.get("webhook_url") or ""),
             schema=cfg.get("schema") or {},
@@ -850,6 +924,17 @@ class JobManager:
         infinite_scroll: bool = False,
         max_scrolls: int = 10,
         deduplicate_records: bool = True,
+        proxies: str = "",
+        rotate_user_agent: bool = False,
+        per_domain_concurrency: int = 0,
+        backoff_base: float = DEFAULT_BACKOFF_BASE,
+        backoff_max: float = DEFAULT_BACKOFF_MAX,
+        wait_until: str = "domcontentloaded",
+        wait_for_selector: str = "",
+        wait_timeout_ms: int | None = None,
+        render_timeout_ms: int = RENDER_TIMEOUT_MS,
+        block_assets: bool = True,
+        auto_render_js: bool = False,
     ) -> None:
         out_path = _resolve_output_dir(output_dir_str)
         out_path.mkdir(parents=True, exist_ok=True)
@@ -1041,7 +1126,16 @@ class JobManager:
             sitemap_url=sitemap_url,
             impersonate=impersonate,
             proxy=proxy,
+            proxies=proxies or None,
+            rotate_user_agent=rotate_user_agent,
+            per_domain_concurrency=per_domain_concurrency,
             render_js=render_js,
+            wait_until=wait_until,
+            wait_for_selector=wait_for_selector or None,
+            wait_timeout_ms=wait_timeout_ms,
+            render_timeout_ms=render_timeout_ms,
+            block_assets=block_assets,
+            auto_render_js=auto_render_js,
             follow_pagination=follow_pagination,
             pagination_pattern=pagination_pattern or None,
             next_page_selector=next_page_selector or None,
@@ -1055,6 +1149,8 @@ class JobManager:
             job_id=job_id or None,
             resume=resume,
             max_retries=max_retries,
+            backoff_base=backoff_base,
+            backoff_max=backoff_max,
             adaptive_delay=adaptive_rate_limit,
             on_failure=_on_failure,
         )
@@ -1560,6 +1656,8 @@ def api_scrape() -> Any:
     if impersonate == "none":
         impersonate = None
     proxy = str(data.get("proxy") or "").strip() or None
+    proxies = data.get("proxies") or ""
+    rotate_user_agent = _as_bool(data.get("rotate_user_agent"), False)
     try:
         delay = float(data.get("delay", 0.0))
         if delay < 0:
@@ -1567,10 +1665,27 @@ def api_scrape() -> Any:
     except (ValueError, TypeError):
         return jsonify({"error": "delay must be a number."}), 400
 
+    wait_until = str(data.get("wait_until") or "domcontentloaded").strip().lower()
+    if wait_until not in VALID_WAIT_UNTIL:
+        return jsonify({"error": f"wait_until must be one of: {', '.join(VALID_WAIT_UNTIL)}."}), 400
+    wait_for_selector = str(data.get("wait_for_selector") or "").strip() or None
+    raw_wait_timeout = data.get("wait_timeout_ms")
+    wait_timeout_ms = max(200, min(60000, _as_int(raw_wait_timeout, 5000))) if raw_wait_timeout not in (None, "") else None
+    raw_render_timeout = data.get("render_timeout_ms")
+    render_timeout_ms = max(500, min(120000, _as_int(raw_render_timeout, RENDER_TIMEOUT_MS))) if raw_render_timeout not in (None, "") else None
+    block_assets = _as_bool(data.get("block_assets"), True)
+    auto_render_js = _as_bool(data.get("auto_render_js"), False)
+
     try:
         document = scrape_url(
             url,
             render_js=_as_bool(data.get("render_js"), False),
+            wait_until=wait_until,
+            wait_for_selector=wait_for_selector,
+            wait_timeout_ms=wait_timeout_ms,
+            render_timeout_ms=render_timeout_ms,
+            block_assets=block_assets,
+            auto_render_js=auto_render_js,
             infinite_scroll=_as_bool(data.get("infinite_scroll"), False),
             max_scrolls=max(1, min(50, _as_int(data.get("max_scrolls", 10), 10))),
             scroll_pause_ms=max(50, min(10000, _as_int(data.get("scroll_pause_ms", 800), 800))),
@@ -1584,6 +1699,8 @@ def api_scrape() -> Any:
             media_types=data.get("media_types"),
             impersonate=impersonate,
             proxy=proxy,
+            proxies=proxies or None,
+            rotate_user_agent=rotate_user_agent,
             delay=delay,
             logger=app.logger,
         )
@@ -1691,7 +1808,25 @@ def api_scrape_start() -> Any:
     if impersonate == "none":
         impersonate = None
     proxy = str(data.get("proxy") or "").strip() or None
+    raw_proxies = data.get("proxies", "")
+    proxies = "\n".join(str(x).strip() for x in raw_proxies if str(x).strip()) if isinstance(raw_proxies, list) else str(raw_proxies or "").strip()
+    rotate_user_agent = _as_bool(data.get("rotate_user_agent"), False)
+    per_domain_concurrency = max(0, min(50, _as_int(data.get("per_domain_concurrency", 0), 0)))
+    try:
+        backoff_base = max(0.0, float(data.get("backoff_base", DEFAULT_BACKOFF_BASE)))
+        backoff_max = max(0.1, float(data.get("backoff_max", DEFAULT_BACKOFF_MAX)))
+    except (ValueError, TypeError):
+        return jsonify({"error": "backoff_base and backoff_max must be numbers."}), 400
     render_js = _as_bool(data.get("render_js"), False)
+    wait_until = str(data.get("wait_until") or "domcontentloaded").strip().lower()
+    if wait_until not in VALID_WAIT_UNTIL:
+        return jsonify({"error": f"wait_until must be one of: {', '.join(VALID_WAIT_UNTIL)}."}), 400
+    wait_for_selector = str(data.get("wait_for_selector") or "").strip()
+    raw_wait_timeout = data.get("wait_timeout_ms")
+    wait_timeout_ms = max(200, min(60000, _as_int(raw_wait_timeout, 5000))) if raw_wait_timeout not in (None, "") else None
+    render_timeout_ms = max(500, min(120000, _as_int(data.get("render_timeout_ms", RENDER_TIMEOUT_MS), RENDER_TIMEOUT_MS)))
+    block_assets = _as_bool(data.get("block_assets"), True)
+    auto_render_js = _as_bool(data.get("auto_render_js"), False)
     follow_pagination = _as_bool(data.get("follow_pagination"), False)
     pagination_pattern = str(data.get("pagination_pattern") or "").strip()
     next_page_selector = str(data.get("next_page_selector") or "").strip()
@@ -1755,6 +1890,17 @@ def api_scrape_start() -> Any:
         infinite_scroll=infinite_scroll,
         max_scrolls=max_scrolls,
         deduplicate_records=deduplicate_records,
+        proxies=proxies,
+        rotate_user_agent=rotate_user_agent,
+        per_domain_concurrency=per_domain_concurrency,
+        backoff_base=backoff_base,
+        backoff_max=backoff_max,
+        wait_until=wait_until,
+        wait_for_selector=wait_for_selector,
+        wait_timeout_ms=wait_timeout_ms,
+        render_timeout_ms=render_timeout_ms,
+        block_assets=block_assets,
+        auto_render_js=auto_render_js,
         dry_run=dry_run,
         webhook_url=webhook_url,
         schema=schema_spec,
@@ -1799,7 +1945,18 @@ def api_scrape_start() -> Any:
             "sitemap_url": sitemap_url,
             "impersonate": impersonate,
             "proxy": proxy,
+            "proxies": proxies,
+            "rotate_user_agent": rotate_user_agent,
+            "per_domain_concurrency": per_domain_concurrency,
+            "backoff_base": backoff_base,
+            "backoff_max": backoff_max,
             "render_js": render_js,
+            "wait_until": wait_until,
+            "wait_for_selector": wait_for_selector,
+            "wait_timeout_ms": wait_timeout_ms,
+            "render_timeout_ms": render_timeout_ms,
+            "block_assets": block_assets,
+            "auto_render_js": auto_render_js,
             "follow_pagination": follow_pagination,
             "pagination_pattern": pagination_pattern,
             "next_page_selector": next_page_selector,
@@ -2319,8 +2476,9 @@ def api_results_export() -> Any:
         return jsonify({"error": "Output directory does not exist."}), 404
 
     raw_format = request.args.get("format", "json")
+    flatten = _as_bool(request.args.get("flatten"), False)
     try:
-        payload, mimetype, ext = export_dataset(out_path, raw_format)
+        payload, mimetype, ext = export_dataset(out_path, raw_format, flatten=flatten)
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     except FileNotFoundError as exc:
