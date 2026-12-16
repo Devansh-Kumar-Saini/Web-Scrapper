@@ -483,6 +483,50 @@
                     </label>
 
                     <label class="toggle-card">
+                      <input type="checkbox" id="followPaginationInput" role="switch" aria-checked="false" />
+                      <div class="toggle-track">
+                        <span class="toggle-thumb"></span>
+                      </div>
+                      <div class="toggle-info">
+                        <span class="toggle-title">Follow pagination</span>
+                        <span class="toggle-desc">Detect next-page links/buttons and URL page-parameter patterns across multi-page listings.</span>
+                      </div>
+                    </label>
+
+                    <div class="form-layout-grid">
+                      <div class="input-block">
+                        <label for="paginationPatternInput" class="input-label">Page Parameter / URL Pattern (Optional)</label>
+                        <input type="text" id="paginationPatternInput" class="custom-input" placeholder="?page={page} or page" spellcheck="false" />
+                      </div>
+                      <div class="input-block">
+                        <label for="nextPageSelectorInput" class="input-label">Next-Page Selector (Optional)</label>
+                        <input type="text" id="nextPageSelectorInput" class="custom-input" placeholder="a.next, button.load-more" spellcheck="false" />
+                      </div>
+                    </div>
+
+                    <div class="form-layout-grid">
+                      <div class="input-block">
+                        <label for="maxPaginationPagesInput" class="input-label">Max Pagination Pages (0 = max pages)</label>
+                        <input type="number" id="maxPaginationPagesInput" class="custom-input" min="0" max="5000" value="0" />
+                      </div>
+                      <div class="input-block">
+                        <label for="maxScrollsInput" class="input-label">Max Infinite Scrolls</label>
+                        <input type="number" id="maxScrollsInput" class="custom-input" min="1" max="50" value="10" />
+                      </div>
+                    </div>
+
+                    <label class="toggle-card">
+                      <input type="checkbox" id="infiniteScrollInput" role="switch" aria-checked="false" />
+                      <div class="toggle-track">
+                        <span class="toggle-thumb"></span>
+                      </div>
+                      <div class="toggle-info">
+                        <span class="toggle-title">Infinite scroll (Playwright)</span>
+                        <span class="toggle-desc">Auto-scroll pages to load lazy-loaded items before extraction.</span>
+                      </div>
+                    </label>
+
+                    <label class="toggle-card">
                       <input type="checkbox" id="dryRunInput" role="switch" aria-checked="false" />
                       <div class="toggle-track">
                         <span class="toggle-thumb"></span>

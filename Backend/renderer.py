@@ -64,7 +64,16 @@ class PlaywrightRenderer:
                 raise
         return self._browser
 
-    def render(self, url: str, timeout_ms: int | None = None) -> str | None:
+    def render(
+        self,
+        url: str,
+        timeout_ms: int | None = None,
+        *,
+        infinite_scroll: bool = False,
+        max_scrolls: int = 10,
+        scroll_pause_ms: int = 800,
+        next_page_selector: str | None = None,
+    ) -> str | None:
         """Return the rendered HTML for ``url``, or None when rendering fails."""
         try:
             import playwright  # noqa: F401
@@ -95,6 +104,35 @@ class PlaywrightRenderer:
                     page.wait_for_load_state("networkidle", timeout=1500)
                 except Exception:
                     pass
+
+                if infinite_scroll:
+                    pause_ms = max(50, int(scroll_pause_ms))
+                    for _ in range(max(1, int(max_scrolls))):
+                        prev_height = page.evaluate("document.body ? document.body.scrollHeight : 0") or 0
+                        page.evaluate("window.scrollTo(0, document.body ? document.body.scrollHeight : 0)")
+                        page.wait_for_timeout(pause_ms)
+                        try:
+                            page.wait_for_load_state("networkidle", timeout=1000)
+                        except Exception:
+                            pass
+
+                        clicked = False
+                        if next_page_selector:
+                            try:
+                                loc = page.locator(next_page_selector).first
+                                if loc.is_visible() and loc.is_enabled():
+                                    href = (loc.get_attribute("href") or "").strip()
+                                    if not href or href.startswith(("#", "javascript:")):
+                                        loc.click(timeout=2000)
+                                        clicked = True
+                                        page.wait_for_timeout(pause_ms)
+                            except Exception:
+                                pass
+
+                        new_height = page.evaluate("document.body ? document.body.scrollHeight : 0") or 0
+                        if new_height <= prev_height and not clicked:
+                            break
+
                 return page.content()
             finally:
                 page.close()
