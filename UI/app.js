@@ -80,6 +80,12 @@
   const sitemapInput = document.getElementById("sitemapInput");
   const sitemapUrlInput = document.getElementById("sitemapUrlInput");
   const renderJsInput = document.getElementById("renderJsInput");
+  const followPaginationInput = document.getElementById("followPaginationInput");
+  const paginationPatternInput = document.getElementById("paginationPatternInput");
+  const nextPageSelectorInput = document.getElementById("nextPageSelectorInput");
+  const maxPaginationPagesInput = document.getElementById("maxPaginationPagesInput");
+  const infiniteScrollInput = document.getElementById("infiniteScrollInput");
+  const maxScrollsInput = document.getElementById("maxScrollsInput");
   const dryRunInput = document.getElementById("dryRunInput");
   const impersonateInput = document.getElementById("impersonateInput");
   const proxyInput = document.getElementById("proxyInput");
@@ -471,6 +477,8 @@
     const flags = [];
     if (sitemapActive || (sitemapUrlInput && sitemapUrlInput.value.trim())) flags.push("Sitemap");
     if (renderJsInput && renderJsInput.checked) flags.push("JS render");
+    if (followPaginationInput && followPaginationInput.checked) flags.push("Pagination");
+    if (infiniteScrollInput && infiniteScrollInput.checked) flags.push("Infinite scroll");
     if (dryRunInput && dryRunInput.checked) flags.push("Dry run");
     if (incrementalInput && incrementalInput.checked) flags.push("Incremental");
     if (checkpointInput && checkpointInput.checked) flags.push("Checkpointed");
@@ -492,6 +500,8 @@
   if (sitemapInput) sitemapInput.addEventListener("change", updateSetupSummary);
   if (sitemapUrlInput) sitemapUrlInput.addEventListener("input", updateSetupSummary);
   if (renderJsInput) renderJsInput.addEventListener("change", updateSetupSummary);
+  if (followPaginationInput) followPaginationInput.addEventListener("change", updateSetupSummary);
+  if (infiniteScrollInput) infiniteScrollInput.addEventListener("change", updateSetupSummary);
   if (dryRunInput) dryRunInput.addEventListener("change", updateSetupSummary);
   if (incrementalInput) incrementalInput.addEventListener("change", updateSetupSummary);
   if (checkpointInput) checkpointInput.addEventListener("change", updateSetupSummary);
@@ -713,6 +723,12 @@
     if (sitemapInput) sitemapInput.checked = false;
     if (sitemapUrlInput) sitemapUrlInput.value = "";
     if (renderJsInput) renderJsInput.checked = false;
+    if (followPaginationInput) followPaginationInput.checked = false;
+    if (paginationPatternInput) paginationPatternInput.value = "";
+    if (nextPageSelectorInput) nextPageSelectorInput.value = "";
+    if (maxPaginationPagesInput) maxPaginationPagesInput.value = 0;
+    if (infiniteScrollInput) infiniteScrollInput.checked = false;
+    if (maxScrollsInput) maxScrollsInput.value = 10;
     if (dryRunInput) dryRunInput.checked = false;
     if (incrementalInput) incrementalInput.checked = false;
     if (checkpointInput) checkpointInput.checked = true;
@@ -802,6 +818,12 @@
     const concurrency = concurrencyInput ? (parseInt(concurrencyInput.value, 10) || 5) : 5;
     const delay = delayInput ? (parseFloat(delayInput.value) >= 0 ? parseFloat(delayInput.value) : 0.2) : 0.2;
     const renderJs = renderJsInput ? renderJsInput.checked : false;
+    const followPagination = followPaginationInput ? followPaginationInput.checked : false;
+    const paginationPattern = paginationPatternInput ? paginationPatternInput.value.trim() : "";
+    const nextPageSelector = nextPageSelectorInput ? nextPageSelectorInput.value.trim() : "";
+    const maxPaginationPages = maxPaginationPagesInput ? Math.max(0, parseInt(maxPaginationPagesInput.value, 10) || 0) : 0;
+    const infiniteScroll = infiniteScrollInput ? infiniteScrollInput.checked : false;
+    const maxScrolls = maxScrollsInput ? Math.max(1, parseInt(maxScrollsInput.value, 10) || 10) : 10;
     const dryRun = dryRunInput ? dryRunInput.checked : false;
     const incremental = incrementalInput ? incrementalInput.checked : false;
     const checkpoint = checkpointInput ? checkpointInput.checked : true;
@@ -858,6 +880,12 @@
           sitemap,
           sitemap_url: sitemapUrl,
           render_js: renderJs,
+          follow_pagination: followPagination,
+          pagination_pattern: paginationPattern,
+          next_page_selector: nextPageSelector,
+          max_pagination_pages: maxPaginationPages,
+          infinite_scroll: infiniteScroll,
+          max_scrolls: maxScrolls,
           dry_run: dryRun,
           impersonate,
           proxy,
@@ -2414,6 +2442,7 @@
       chunkOverlap: 200,
       includePattern: "*/product/*, */item/*, */catalogue/*",
       excludePattern: "*cart*, *checkout*, *login*",
+      followPagination: true,
     },
     seedsonly: {
       format: "txt",
@@ -2473,6 +2502,7 @@
       chunkOverlapInput.value = recipe.chunkOverlap;
       includePatternInput.value = recipe.includePattern;
       excludePatternInput.value = recipe.excludePattern;
+      if (followPaginationInput) followPaginationInput.checked = Boolean(recipe.followPagination);
 
       updateSetupSummary();
       showToast(`Applied preset recipe: ${btn.closest(".recipe-card").querySelector("h3").textContent}`, "success");

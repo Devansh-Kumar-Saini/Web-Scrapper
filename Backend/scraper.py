@@ -32,6 +32,9 @@ def scrape_url(
     impersonate: str | bool | None = None,
     proxy: str | None = None,
     delay: float = 0.0,
+    infinite_scroll: bool = False,
+    max_scrolls: int = 10,
+    scroll_pause_ms: int = 800,
     logger: logging.Logger | None = None,
     fetcher: Fetcher | None = None,
     renderer: PlaywrightRenderer | None = None,
@@ -51,16 +54,26 @@ def scrape_url(
         impersonate=impersonate,
         proxy=proxy,
     )
-    owns_renderer = renderer is None and render_js
-    renderer = renderer or (PlaywrightRenderer(logger) if render_js else None)
+    should_render = bool(render_js or infinite_scroll)
+    owns_renderer = renderer is None and should_render
+    renderer = renderer or (PlaywrightRenderer(logger) if should_render else None)
 
     try:
         result = fetcher.fetch(url)
         html = result.html
         final_url = result.final_url or url
 
-        if render_js and renderer is not None:
-            rendered_html = renderer.render(final_url)
+        if should_render and renderer is not None:
+            rendered_html = (
+                renderer.render(
+                    final_url,
+                    infinite_scroll=True,
+                    max_scrolls=max_scrolls,
+                    scroll_pause_ms=scroll_pause_ms,
+                )
+                if infinite_scroll
+                else renderer.render(final_url)
+            )
             if rendered_html:
                 html = rendered_html
 

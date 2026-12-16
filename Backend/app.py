@@ -221,6 +221,13 @@ class JobState:
     impersonate: str = "chrome"
     proxy: str = ""
     render_js: bool = False
+    follow_pagination: bool = False
+    pagination_pattern: str = ""
+    next_page_selector: str = ""
+    max_pagination_pages: int = 0
+    infinite_scroll: bool = False
+    max_scrolls: int = 10
+    deduplicate_records: bool = True
     dry_run: bool = False
     webhook_url: str = ""
     extract_media: bool = False
@@ -457,6 +464,8 @@ class JobManager:
             "include_patterns", "exclude_patterns", "target_selector", "exclude_selectors",
             "schema", "chunk_size", "chunk_overlap", "respect_robots", "concurrency",
             "delay", "sitemap", "sitemap_url", "impersonate", "proxy", "render_js",
+            "follow_pagination", "pagination_pattern", "next_page_selector",
+            "max_pagination_pages", "infinite_scroll", "max_scrolls", "deduplicate_records",
             "dry_run", "webhook_url", "extract_media", "media_mode", "download_media",
             "media_types", "incremental", "max_retries", "adaptive_rate_limit",
             "checkpoint", "dlq",
@@ -534,6 +543,13 @@ class JobManager:
         checkpoint: bool = True,
         requeue_failed: bool = False,
         dlq: bool = False,
+        follow_pagination: bool = False,
+        pagination_pattern: str = "",
+        next_page_selector: str = "",
+        max_pagination_pages: int = 0,
+        infinite_scroll: bool = False,
+        max_scrolls: int = 10,
+        deduplicate_records: bool = True,
     ) -> tuple[bool, str]:
         with self.lock:
             if self.state.status in {"running", "stopping"}:
@@ -591,6 +607,13 @@ class JobManager:
                 impersonate=impersonate or "chrome",
                 proxy=proxy or "",
                 render_js=render_js,
+                follow_pagination=follow_pagination,
+                pagination_pattern=pagination_pattern,
+                next_page_selector=next_page_selector,
+                max_pagination_pages=max_pagination_pages,
+                infinite_scroll=infinite_scroll,
+                max_scrolls=max_scrolls,
+                deduplicate_records=deduplicate_records,
                 dry_run=dry_run,
                 webhook_url=webhook_url or "",
                 extract_media=extract_media,
@@ -658,6 +681,13 @@ class JobManager:
                 checkpoint,
                 bool(resume_job_id),
                 bool(dlq),
+                bool(follow_pagination),
+                pagination_pattern,
+                next_page_selector,
+                max_pagination_pages,
+                bool(infinite_scroll),
+                max_scrolls,
+                bool(deduplicate_records),
             ),
             daemon=True,
         )
@@ -734,6 +764,13 @@ class JobManager:
             impersonate=cfg.get("impersonate", "chrome"),
             proxy=cfg.get("proxy") or None,
             render_js=bool(cfg.get("render_js", False)),
+            follow_pagination=bool(cfg.get("follow_pagination", False)),
+            pagination_pattern=str(cfg.get("pagination_pattern") or ""),
+            next_page_selector=str(cfg.get("next_page_selector") or ""),
+            max_pagination_pages=int(cfg.get("max_pagination_pages", 0) or 0),
+            infinite_scroll=bool(cfg.get("infinite_scroll", False)),
+            max_scrolls=int(cfg.get("max_scrolls", 10) or 10),
+            deduplicate_records=bool(cfg.get("deduplicate_records", True)),
             dry_run=bool(cfg.get("dry_run", False)),
             webhook_url=str(cfg.get("webhook_url") or ""),
             schema=cfg.get("schema") or {},
@@ -796,6 +833,13 @@ class JobManager:
         checkpoint: bool = True,
         resume: bool = False,
         dlq: bool = False,
+        follow_pagination: bool = False,
+        pagination_pattern: str = "",
+        next_page_selector: str = "",
+        max_pagination_pages: int = 0,
+        infinite_scroll: bool = False,
+        max_scrolls: int = 10,
+        deduplicate_records: bool = True,
     ) -> None:
         out_path = _resolve_output_dir(output_dir_str)
         out_path.mkdir(parents=True, exist_ok=True)
@@ -927,6 +971,13 @@ class JobManager:
             impersonate=impersonate,
             proxy=proxy,
             render_js=render_js,
+            follow_pagination=follow_pagination,
+            pagination_pattern=pagination_pattern or None,
+            next_page_selector=next_page_selector or None,
+            max_pagination_pages=max_pagination_pages,
+            infinite_scroll=infinite_scroll,
+            max_scrolls=max_scrolls,
+            deduplicate_records=deduplicate_records,
             page_processor=_extract_page if not dry_run else None,
             store=store,
             delta=delta,
@@ -1376,6 +1427,9 @@ def api_scrape() -> Any:
         document = scrape_url(
             url,
             render_js=_as_bool(data.get("render_js"), False),
+            infinite_scroll=_as_bool(data.get("infinite_scroll"), False),
+            max_scrolls=max(1, min(50, _as_int(data.get("max_scrolls", 10), 10))),
+            scroll_pause_ms=max(50, min(10000, _as_int(data.get("scroll_pause_ms", 800), 800))),
             target_selector=target_selector,
             exclude_selectors=exclude_selectors,
             schema=schema_spec,
@@ -1494,6 +1548,18 @@ def api_scrape_start() -> Any:
         impersonate = None
     proxy = str(data.get("proxy") or "").strip() or None
     render_js = _as_bool(data.get("render_js"), False)
+    follow_pagination = _as_bool(data.get("follow_pagination"), False)
+    pagination_pattern = str(data.get("pagination_pattern") or "").strip()
+    next_page_selector = str(data.get("next_page_selector") or "").strip()
+    if next_page_selector:
+        try:
+            validate_selectors(next_page_selector)
+        except ValueError as exc:
+            return jsonify({"error": f"Invalid next_page_selector: {exc}"}), 400
+    max_pagination_pages = max(0, _as_int(data.get("max_pagination_pages", 0), 0))
+    infinite_scroll = _as_bool(data.get("infinite_scroll"), False)
+    max_scrolls = max(1, min(50, _as_int(data.get("max_scrolls", 10), 10)))
+    deduplicate_records = _as_bool(data.get("deduplicate_records"), True)
     dry_run = _as_bool(data.get("dry_run"), False)
     try:
         webhook_url = validate_webhook_url(str(data.get("webhook_url") or data.get("webhook") or ""))
@@ -1538,6 +1604,13 @@ def api_scrape_start() -> Any:
         impersonate=impersonate,
         proxy=proxy,
         render_js=render_js,
+        follow_pagination=follow_pagination,
+        pagination_pattern=pagination_pattern,
+        next_page_selector=next_page_selector,
+        max_pagination_pages=max_pagination_pages,
+        infinite_scroll=infinite_scroll,
+        max_scrolls=max_scrolls,
+        deduplicate_records=deduplicate_records,
         dry_run=dry_run,
         webhook_url=webhook_url,
         schema=schema_spec,
@@ -1583,6 +1656,13 @@ def api_scrape_start() -> Any:
             "impersonate": impersonate,
             "proxy": proxy,
             "render_js": render_js,
+            "follow_pagination": follow_pagination,
+            "pagination_pattern": pagination_pattern,
+            "next_page_selector": next_page_selector,
+            "max_pagination_pages": max_pagination_pages,
+            "infinite_scroll": infinite_scroll,
+            "max_scrolls": max_scrolls,
+            "deduplicate_records": deduplicate_records,
             "dry_run": dry_run,
             "webhook_url": webhook_url,
             "extract_media": extract_media,

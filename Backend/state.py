@@ -479,14 +479,16 @@ class CrawlStore(_SQLiteBase):
         word_count: int = 0,
         file: str = "",
         attempts: int = 1,
+        queue_url: str = "",
     ) -> None:
         now = utc_now_iso()
+        target_queue_url = queue_url or url
         with self._write() as conn:
             conn.execute(
                 """
                 UPDATE queue SET state=?, updated_at=? WHERE job_id=? AND url=?
                 """,
-                ("done" if status == "done" else status, now, job_id, url),
+                ("done" if status == "done" else status, now, job_id, target_queue_url),
             )
             conn.execute(
                 """
