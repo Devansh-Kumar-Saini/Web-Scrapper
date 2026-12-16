@@ -8,11 +8,11 @@ from typing import Any
 try:
     from .extractor import _DEFAULT_CHUNK_OVERLAP, PageContent, extract_structured, validate_selectors
     from .fetcher import Fetcher
-    from .renderer import PlaywrightRenderer
+    from .renderer import PlaywrightRenderer, is_js_shell_html
 except ImportError:  # pragma: no cover - direct script execution
     from extractor import _DEFAULT_CHUNK_OVERLAP, PageContent, extract_structured, validate_selectors
     from fetcher import Fetcher
-    from renderer import PlaywrightRenderer
+    from renderer import PlaywrightRenderer, is_js_shell_html
 
 
 def scrape_url(
@@ -34,6 +34,12 @@ def scrape_url(
     proxies: str | list[str] | None = None,
     rotate_user_agent: bool = False,
     delay: float = 0.0,
+    wait_until: str = "domcontentloaded",
+    wait_for_selector: str | None = None,
+    wait_timeout_ms: int | None = None,
+    render_timeout_ms: int | None = None,
+    block_assets: bool = True,
+    auto_render_js: bool = False,
     infinite_scroll: bool = False,
     max_scrolls: int = 10,
     scroll_pause_ms: int = 800,
@@ -58,26 +64,34 @@ def scrape_url(
         proxies=proxies,
         rotate_user_agent=rotate_user_agent,
     )
-    should_render = bool(render_js or infinite_scroll)
-    owns_renderer = renderer is None and should_render
-    renderer = renderer or (PlaywrightRenderer(logger) if should_render else None)
+    owns_renderer = False
 
     try:
         result = fetcher.fetch(url)
         html = result.html
         final_url = result.final_url or url
+        should_render = bool(render_js or infinite_scroll or (auto_render_js and is_js_shell_html(html)))
 
-        if should_render and renderer is not None:
-            rendered_html = (
-                renderer.render(
-                    final_url,
-                    infinite_scroll=True,
-                    max_scrolls=max_scrolls,
-                    scroll_pause_ms=scroll_pause_ms,
-                )
-                if infinite_scroll
-                else renderer.render(final_url)
-            )
+        if should_render:
+            if renderer is None:
+                renderer = PlaywrightRenderer(logger)
+                owns_renderer = True
+            render_kwargs: dict[str, Any] = {}
+            if render_timeout_ms is not None:
+                render_kwargs["timeout_ms"] = render_timeout_ms
+            if wait_until != "domcontentloaded":
+                render_kwargs["wait_until"] = wait_until
+            if wait_for_selector:
+                render_kwargs["wait_for_selector"] = wait_for_selector
+            if wait_timeout_ms is not None:
+                render_kwargs["wait_timeout_ms"] = wait_timeout_ms
+            if not block_assets:
+                render_kwargs["block_assets"] = False
+            if infinite_scroll:
+                render_kwargs["infinite_scroll"] = True
+                render_kwargs["max_scrolls"] = max_scrolls
+                render_kwargs["scroll_pause_ms"] = scroll_pause_ms
+            rendered_html = renderer.render(final_url, **render_kwargs) if render_kwargs else renderer.render(final_url)
             if rendered_html:
                 html = rendered_html
 

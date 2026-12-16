@@ -28,7 +28,7 @@ try:
     )
     from .fetcher import Fetcher, FetchError, NonHtmlContent, RobotsDisallowed
     from .filters import URLFilter
-    from .renderer import PlaywrightRenderer
+    from .renderer import PlaywrightRenderer, is_js_shell_html
     from .retry import RetryPolicy, classify_error
     from .sitemap import discover_sitemap_urls, fetch_sitemap_entries, fetch_sitemap_urls
     from .state import CrawlStore, DeltaCache
@@ -44,7 +44,7 @@ except ImportError:  # pragma: no cover - direct script execution
     )
     from fetcher import Fetcher, FetchError, NonHtmlContent, RobotsDisallowed
     from filters import URLFilter
-    from renderer import PlaywrightRenderer
+    from renderer import PlaywrightRenderer, is_js_shell_html
     from retry import RetryPolicy, classify_error
     from sitemap import discover_sitemap_urls, fetch_sitemap_entries, fetch_sitemap_urls
     from state import CrawlStore, DeltaCache
@@ -447,6 +447,12 @@ class Crawler:
         rotate_user_agent: bool = False,
         per_domain_concurrency: int = 0,
         render_js: bool = False,
+        wait_until: str = "domcontentloaded",
+        wait_for_selector: str | None = None,
+        wait_timeout_ms: int | None = None,
+        render_timeout_ms: int | None = None,
+        block_assets: bool = True,
+        auto_render_js: bool = False,
         page_processor: Callable[[str, str, int], Any] | None = None,
         # --- Pagination & infinite scroll ---
         follow_pagination: bool = False,
@@ -483,6 +489,12 @@ class Crawler:
         self.sitemap = sitemap
         self.sitemap_url = sitemap_url
         self.render_js = bool(render_js)
+        self.wait_until = (wait_until or "domcontentloaded").strip().lower()
+        self.wait_for_selector = (wait_for_selector or "").strip() or None
+        self.wait_timeout_ms = int(wait_timeout_ms) if wait_timeout_ms is not None else None
+        self.render_timeout_ms = int(render_timeout_ms) if render_timeout_ms is not None else None
+        self.block_assets = bool(block_assets)
+        self.auto_render_js = bool(auto_render_js)
         self.page_processor = page_processor
         self.pagination_pattern = (pagination_pattern or "").strip() or None
         self.next_page_selector = (next_page_selector or "").strip() or None
@@ -862,20 +874,36 @@ class Crawler:
             }
 
         html = result.html
-        if self.infinite_scroll:
+        needs_render = bool(
+            self.infinite_scroll
+            or self.render_js
+            or (self.auto_render_js and is_js_shell_html(html))
+        )
+        if needs_render:
+            has_custom_render = (
+                self.infinite_scroll
+                or self.wait_until != "domcontentloaded"
+                or bool(self.wait_for_selector)
+                or self.wait_timeout_ms is not None
+                or self.render_timeout_ms is not None
+                or not self.block_assets
+            )
             with self._render_lock:
-                rendered_html = self.renderer.render(
-                    final_url,
-                    infinite_scroll=True,
-                    max_scrolls=self.max_scrolls,
-                    scroll_pause_ms=self.scroll_pause_ms,
-                    next_page_selector=self.next_page_selector,
-                )
-            if rendered_html:
-                html = rendered_html
-        elif self.render_js:
-            with self._render_lock:
-                rendered_html = self._render(final_url)
+                if has_custom_render:
+                    rendered_html = self.renderer.render(
+                        final_url,
+                        timeout_ms=self.render_timeout_ms,
+                        wait_until=self.wait_until,
+                        wait_for_selector=self.wait_for_selector,
+                        wait_timeout_ms=self.wait_timeout_ms,
+                        block_assets=self.block_assets,
+                        infinite_scroll=self.infinite_scroll,
+                        max_scrolls=self.max_scrolls,
+                        scroll_pause_ms=self.scroll_pause_ms,
+                        next_page_selector=self.next_page_selector,
+                    )
+                else:
+                    rendered_html = self._render(final_url)
             if rendered_html:
                 html = rendered_html
         content_hash = getattr(result, "content_hash", "") or self._hash(html)
