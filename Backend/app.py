@@ -2476,8 +2476,9 @@ def api_results_export() -> Any:
         return jsonify({"error": "Output directory does not exist."}), 404
 
     raw_format = request.args.get("format", "json")
+    flatten = _as_bool(request.args.get("flatten"), False)
     try:
-        payload, mimetype, ext = export_dataset(out_path, raw_format)
+        payload, mimetype, ext = export_dataset(out_path, raw_format, flatten=flatten)
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     except FileNotFoundError as exc:

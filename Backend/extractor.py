@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 from urllib.parse import urljoin
 
@@ -158,25 +159,159 @@ def _remove_xpath_matches(soup: BeautifulSoup, selector: str) -> BeautifulSoup:
     return BeautifulSoup(etree.tostring(tree, encoding="unicode", method="html"), "lxml")
 
 
+_RE_PRICE = re.compile(r"[-+]?\d[\d.,]*")
+_DATE_FORMATS = (
+    "%Y-%m-%d",
+    "%Y/%m/%d",
+    "%m/%d/%Y",
+    "%m-%d-%Y",
+    "%d/%m/%Y",
+    "%d-%m-%Y",
+    "%B %d, %Y",
+    "%b %d, %Y",
+    "%d %B %Y",
+    "%d %b %Y",
+)
+
+
+def clean_whitespace(value: Any) -> str:
+    """Trim leading/trailing whitespace and collapse internal whitespace runs."""
+    if value is None:
+        return ""
+    return _normalize(str(value))
+
+
+def normalize_price(value: Any) -> str | None:
+    """Normalize a currency/price string into a canonical decimal string, or None."""
+    text = clean_whitespace(value)
+    if not text:
+        return None
+    match = _RE_PRICE.search(text)
+    if not match:
+        return None
+    num_str = match.group(0)
+    # Handle European decimal comma (e.g. "49,90" or "1.299,50") vs thousands comma ("1,299.50").
+    if "," in num_str and "." in num_str:
+        if num_str.rfind(",") > num_str.rfind("."):
+            num_str = num_str.replace(".", "").replace(",", ".")
+        else:
+            num_str = num_str.replace(",", "")
+    elif "," in num_str:
+        parts = num_str.split(",")
+        if len(parts[-1]) in (1, 2):
+            num_str = "".join(parts[:-1]) + "." + parts[-1]
+        else:
+            num_str = num_str.replace(",", "")
+    try:
+        amount = float(num_str)
+    except ValueError:
+        return None
+    if "." in num_str:
+        return f"{amount:.2f}"
+    return str(int(amount)) if amount.is_integer() else str(amount)
+
+
+def normalize_date(value: Any) -> str | None:
+    """Normalize common date strings to ISO-8601 ``YYYY-MM-DD``."""
+    text = clean_whitespace(value)
+    if not text:
+        return None
+    iso_candidate = text[:-1] + "+00:00" if text.endswith("Z") else text
+    try:
+        dt = datetime.fromisoformat(iso_candidate)
+        return dt.date().isoformat()
+    except ValueError:
+        pass
+    for fmt in _DATE_FORMATS:
+        try:
+            return datetime.strptime(text, fmt).date().isoformat()
+        except ValueError:
+            continue
+    return text
+
+
+def apply_cleaners(value: Any, cleaners: str | list[str] | None) -> Any:
+    """Apply one or more named cleaning helpers to an extracted scalar or list."""
+    if not cleaners or value is None:
+        return value
+    if isinstance(value, list):
+        cleaned_list = [apply_cleaners(item, cleaners) for item in value]
+        return [item for item in cleaned_list if item is not None and item != ""]
+    steps = [cleaners] if isinstance(cleaners, str) else list(cleaners)
+    current: Any = value
+    for step in steps:
+        if current is None:
+            return None
+        name = str(step).strip().lower()
+        if name in {"trim", "collapse", "whitespace"}:
+            current = clean_whitespace(current) or None
+        elif name == "price":
+            current = normalize_price(current)
+        elif name == "date":
+            current = normalize_date(current)
+        elif name == "lower":
+            current = clean_whitespace(current).lower() or None
+        elif name == "upper":
+            current = clean_whitespace(current).upper() or None
+        elif name == "int":
+            norm = normalize_price(current)
+            current = int(float(norm)) if norm is not None else None
+        elif name == "float":
+            norm = normalize_price(current)
+            current = float(norm) if norm is not None else None
+    return current
+
+
+def remove_empty_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop rows where every extracted field is empty/None."""
+    kept: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if any(val is not None and val != "" and val != [] and val != {} for val in row.values()):
+            kept.append(row)
+    return kept
+
+
 def _element_string(node: Any, attribute: str | None, base_url: str) -> str | None:
     if attribute:
-        value = node.get(attribute)
-        if value is None:
-            return None
-        if isinstance(value, (list, tuple)):
-            value = " ".join(str(item) for item in value)
-        text = str(value).strip()
-        if not text:
-            return None
-        if attribute.lower() in {"href", "src"} and base_url:
-            if not text.startswith(("data:", "mailto:", "tel:", "javascript:", "#")):
-                text = urljoin(base_url, text)
-        return _normalize(text) or None
+        attr_lower = attribute.lower()
+        if attr_lower == "text":
+            attribute = None
+        elif attr_lower in {"html", "inner_html"}:
+            if isinstance(node, Tag):
+                raw_html = "".join(str(child) for child in node.contents).strip()
+            else:
+                raw_html = (node.text or "") + "".join(
+                    etree.tostring(child, encoding="unicode", method="html") for child in node
+                )
+            return raw_html.strip() or None
+        else:
+            value = node.get(attribute)
+            if value is None:
+                return None
+            if isinstance(value, (list, tuple)):
+                value = " ".join(str(item) for item in value)
+            text = str(value).strip()
+            if not text:
+                return None
+            if attr_lower in {"href", "src", "data-src", "data-href"} and base_url:
+                if not text.startswith(("data:", "mailto:", "tel:", "javascript:", "#")):
+                    text = urljoin(base_url, text)
+            return _normalize(text) or None
     if isinstance(node, Tag):
         text = node.get_text(" ", strip=True)
     else:
         text = " ".join("".join(node.itertext()).split())
     return _normalize(text) or None
+
+
+def _node_as_soup(node: Any) -> BeautifulSoup:
+    if isinstance(node, BeautifulSoup):
+        return node
+    if isinstance(node, Tag):
+        return BeautifulSoup(str(node), "lxml")
+    return BeautifulSoup(etree.tostring(node, encoding="unicode", method="html"), "lxml")
 
 
 def _select_schema_nodes(soup: BeautifulSoup, selector: str) -> list[Any]:
@@ -188,48 +323,108 @@ def _select_schema_nodes(soup: BeautifulSoup, selector: str) -> list[Any]:
         raise ValueError(f"invalid CSS selector '{selector}'") from exc
 
 
+def _extract_field_value(
+    container: Any,
+    spec: Any,
+    base_url: str,
+    *,
+    allow_self_attr: bool = False,
+) -> Any:
+    selector: str | None = None
+    attribute: str | None = None
+    multiple = False
+    cleaners: str | list[str] | None = None
+    default_val: Any = None
+    has_default = False
+
+    if isinstance(spec, str):
+        selector = spec
+    elif isinstance(spec, dict):
+        attribute = str(spec.get("attr") or spec.get("attribute") or "").strip() or None
+        multiple = bool(spec.get("all"))
+        cleaners = spec.get("clean")
+        if "default" in spec:
+            default_val = spec["default"]
+            has_default = True
+        if spec.get("xpath"):
+            selector = "xpath:" + str(spec["xpath"]).strip()
+        else:
+            selector = spec.get("selector") or spec.get("css")
+
+        nested_fields = spec.get("fields")
+        if isinstance(nested_fields, dict) and selector:
+            container_soup = _node_as_soup(container) if not isinstance(container, BeautifulSoup) else container
+            nodes = _select_schema_nodes(container_soup, str(selector).strip())
+            rows: list[dict[str, Any]] = []
+            for item_node in nodes:
+                item_obj = _extract_schema(
+                    _node_as_soup(item_node),
+                    nested_fields,
+                    base_url,
+                    allow_self_attr=True,
+                    raw_root=item_node,
+                )
+                rows.append(item_obj)
+            if not spec.get("keep_empty", False):
+                rows = remove_empty_rows(rows)
+            if spec.get("all") is False:
+                return rows[0] if rows else (default_val if has_default else None)
+            return rows
+
+    selector = str(selector).strip() if selector else ""
+    if not selector:
+        if allow_self_attr and attribute:
+            val = _element_string(container, attribute, base_url)
+            val = apply_cleaners(val, cleaners)
+            if val is None and has_default:
+                return default_val
+            return [val] if (multiple and val is not None) else ([] if multiple else val)
+        return [] if multiple else (default_val if has_default else None)
+
+    search_root = container if isinstance(container, BeautifulSoup) else _node_as_soup(container)
+    nodes = _select_schema_nodes(search_root, selector)
+    values = [
+        value
+        for node in nodes
+        if (value := _element_string(node, attribute, base_url)) is not None
+    ]
+    cleaned = apply_cleaners(values if multiple else (values[0] if values else None), cleaners)
+    if multiple:
+        return cleaned if isinstance(cleaned, list) else []
+    if cleaned is None and has_default:
+        return default_val
+    return cleaned
+
+
 def _extract_schema(
     soup: BeautifulSoup,
     schema: dict[str, Any],
     base_url: str,
+    *,
+    allow_self_attr: bool = False,
+    raw_root: Any = None,
 ) -> dict[str, Any]:
-    """Extract custom fields from a selector map.
+    """Extract custom fields and item repeaters from a selector map.
 
     Each field accepts either a selector string (text content) or an object with
-    ``selector``/``css``/``xpath``, optional ``attr``, and optional ``all``.
+    ``selector``/``css``/``xpath``, optional ``attr``, optional ``all``,
+    optional ``clean`` helpers, optional ``default``, or nested ``fields`` for
+    multi-record item repeaters.
     """
     result: dict[str, Any] = {}
+    target_node = raw_root if (allow_self_attr and raw_root is not None) else soup
     for field_name, spec in schema.items():
-        selector: str | None = None
-        attribute: str | None = None
-        multiple = False
-
-        if isinstance(spec, str):
-            selector = spec
-        elif isinstance(spec, dict):
-            attribute = str(spec.get("attr") or spec.get("attribute") or "").strip() or None
-            multiple = bool(spec.get("all"))
-            if spec.get("xpath"):
-                selector = "xpath:" + str(spec["xpath"]).strip()
-            else:
-                selector = spec.get("selector") or spec.get("css")
-
-        selector = str(selector).strip() if selector else ""
-        if not selector:
-            result[field_name] = [] if multiple else None
-            continue
-
-        nodes = _select_schema_nodes(soup, selector)
-        values = [
-            value
-            for node in nodes
-            if (value := _element_string(node, attribute, base_url))
-        ]
-        result[field_name] = values if multiple else (values[0] if values else None)
+        if allow_self_attr and isinstance(spec, dict) and not (
+            spec.get("selector") or spec.get("css") or spec.get("xpath")
+        ):
+            # Extract attribute directly from the repeater container element when selector is omitted.
+            result[field_name] = _extract_field_value(target_node, spec, base_url, allow_self_attr=True)
+        else:
+            result[field_name] = _extract_field_value(soup, spec, base_url, allow_self_attr=allow_self_attr)
     return result
 
 
-def parse_schema(value: Any) -> dict[str, Any]:
+def parse_schema(value: Any, *, _allow_self_attr: bool = False) -> dict[str, Any]:
     """Normalize a schema spec supplied as a dict or a JSON object string."""
     if value is None or value == "":
         return {}
@@ -253,9 +448,16 @@ def parse_schema(value: Any) -> dict[str, Any]:
                 raise ValueError(f"schema field '{key}' has an empty selector")
             normalized[key] = spec.strip()
         elif isinstance(spec, dict):
-            if not (spec.get("selector") or spec.get("css") or spec.get("xpath")):
+            has_selector = bool(spec.get("selector") or spec.get("css") or spec.get("xpath"))
+            has_self_attr = _allow_self_attr and bool(spec.get("attr") or spec.get("attribute"))
+            if not (has_selector or has_self_attr):
                 raise ValueError(f"schema field '{key}' needs a 'selector', 'css', or 'xpath' key")
-            normalized[key] = spec
+            spec_copy = dict(spec)
+            if "fields" in spec_copy:
+                if not isinstance(spec_copy["fields"], dict) or not spec_copy["fields"]:
+                    raise ValueError(f"schema repeater '{key}' needs a non-empty 'fields' object")
+                spec_copy["fields"] = parse_schema(spec_copy["fields"], _allow_self_attr=True)
+            normalized[key] = spec_copy
         else:
             raise ValueError(f"schema field '{key}' must be a selector string or an object")
     return normalized

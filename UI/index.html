@@ -861,8 +861,8 @@
 
                     <div class="input-block">
                       <label for="schemaInput" class="input-label">Schema Fields (Optional JSON)</label>
-                      <textarea id="schemaInput" class="custom-input" rows="5" spellcheck="false" placeholder='{"title": "h1", "price": {"selector": ".price", "attr": "content"}, "images": {"selector": ".gallery img", "attr": "src", "all": true}}'></textarea>
-                      <p class="input-desc">Map custom field names to CSS or XPath selectors. Use <code>attr</code> to read an attribute and <code>all: true</code> to collect every match. Extracted values are saved in the <code>schema</code> field.</p>
+                      <textarea id="schemaInput" class="custom-input" rows="5" spellcheck="false" placeholder='{"items": {"selector": ".card", "fields": {"title": "h2", "price": {"selector": ".price", "clean": "price"}, "url": {"selector": "a", "attr": "href"}}}}'></textarea>
+                      <p class="input-desc">Map custom field names to CSS or XPath selectors. Use <code>attr</code> (<code>text</code>, <code>href</code>, <code>src</code>, <code>data-*</code>), <code>all: true</code>, <code>clean</code> (<code>trim</code>, <code>price</code>, <code>date</code>), and nested <code>fields</code> for multi-record item repeaters.</p>
                     </div>
                   </div>
                 </div>
