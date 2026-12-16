@@ -41,8 +41,6 @@ try:
         CATEGORY_NON_HTML,
         CATEGORY_ROBOTS,
         CATEGORY_STOPPED,
-        CATEGORY_UNKNOWN,
-        RETRYABLE_CATEGORIES,
         AdaptiveRateLimiter,
         DomainCircuitBreaker,
         RetryPolicy,
@@ -65,8 +63,6 @@ except ImportError:  # pragma: no cover - direct script execution
         CATEGORY_NON_HTML,
         CATEGORY_ROBOTS,
         CATEGORY_STOPPED,
-        CATEGORY_UNKNOWN,
-        RETRYABLE_CATEGORIES,
         AdaptiveRateLimiter,
         DomainCircuitBreaker,
         RetryPolicy,
@@ -165,6 +161,87 @@ def _content_hash(response: Any, text: str) -> str:
     return hashlib.sha256((text or "").encode("utf-8", errors="replace")).hexdigest()
 
 
+def parse_proxy_pool(value: str | list[str] | None, single_proxy: str | None = None) -> list[str]:
+    """Normalize a single proxy and/or comma/newline-separated proxy pool."""
+    raw_items: list[str] = []
+    if single_proxy and str(single_proxy).strip():
+        raw_items.append(str(single_proxy).strip())
+    if value:
+        items = [value] if isinstance(value, str) else list(value)
+        for item in items:
+            for line in str(item).replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+                for part in line.split(","):
+                    cleaned = part.strip()
+                    if cleaned:
+                        raw_items.append(cleaned)
+    return list(dict.fromkeys(raw_items))
+
+
+class ProxyPool:
+    """Thread-safe round-robin proxy pool with per-domain indexing and failure cooldowns."""
+
+    def __init__(self, proxies: list[str] | None = None, cooldown_seconds: float = 30.0) -> None:
+        self._proxies = list(dict.fromkeys(p.strip() for p in (proxies or []) if p and p.strip()))
+        self.cooldown_seconds = max(1.0, float(cooldown_seconds))
+        self._domain_cursors: dict[str, int] = {}
+        self._cooldown_until: dict[str, float] = {}
+        self._failures: dict[str, int] = {}
+        self._uses: dict[str, int] = {}
+        self._lock = threading.RLock()
+
+    def __len__(self) -> int:
+        return len(self._proxies)
+
+    def next_proxy(self, domain: str = "") -> str | None:
+        if not self._proxies:
+            return None
+        now = time.monotonic()
+        with self._lock:
+            n = len(self._proxies)
+            start = self._domain_cursors.get(domain, 0) % n
+            chosen: str | None = None
+            for offset in range(n):
+                idx = (start + offset) % n
+                candidate = self._proxies[idx]
+                if self._cooldown_until.get(candidate, 0.0) <= now:
+                    chosen = candidate
+                    self._domain_cursors[domain] = (idx + 1) % n
+                    break
+            if chosen is None:
+                chosen = self._proxies[start]
+                self._domain_cursors[domain] = (start + 1) % n
+            self._uses[chosen] = self._uses.get(chosen, 0) + 1
+            return chosen
+
+    def record_success(self, proxy: str | None) -> None:
+        if not proxy:
+            return
+        with self._lock:
+            self._failures[proxy] = 0
+            self._cooldown_until.pop(proxy, None)
+
+    def record_failure(self, proxy: str | None) -> None:
+        if not proxy:
+            return
+        with self._lock:
+            fails = self._failures.get(proxy, 0) + 1
+            self._failures[proxy] = fails
+            if fails >= 2:
+                self._cooldown_until[proxy] = time.monotonic() + self.cooldown_seconds
+
+    def snapshot(self) -> dict[str, dict[str, Any]]:
+        now = time.monotonic()
+        with self._lock:
+            return {
+                p: {
+                    "uses": self._uses.get(p, 0),
+                    "failures": self._failures.get(p, 0),
+                    "healthy": self._cooldown_until.get(p, 0.0) <= now,
+                }
+                for p in self._proxies
+            }
+
+
 class Fetcher:
     """Fetch HTML pages while respecting robots.txt and per-domain politeness."""
 
@@ -178,7 +255,9 @@ class Fetcher:
         delay: float = REQUEST_DELAY_SECONDS,
         impersonate: str | bool | None = None,
         proxy: str | None = None,
+        proxies: str | list[str] | None = None,
         rotate_user_agent: bool = False,
+        per_domain_concurrency: int = 0,
         max_retries: int = DEFAULT_MAX_RETRIES,
         backoff_base: float = DEFAULT_BACKOFF_BASE,
         backoff_max: float = DEFAULT_BACKOFF_MAX,
@@ -194,8 +273,12 @@ class Fetcher:
         self.user_agent = user_agent
         self.delay = delay
         self.impersonate = impersonate
-        self.proxy = proxy
+        proxy_list = parse_proxy_pool(proxies, single_proxy=proxy)
+        self.proxy_pool = ProxyPool(proxy_list)
+        self.proxy = proxy or (proxy_list[0] if proxy_list else None)
         self.rotate_user_agent = rotate_user_agent
+        self.per_domain_concurrency = max(0, int(per_domain_concurrency))
+        self._domain_semaphores: dict[str, threading.BoundedSemaphore] = {}
         self.max_retries = max(0, int(max_retries))
         self.retry_policy = RetryPolicy(
             max_attempts=self.max_retries + 1,
@@ -333,6 +416,16 @@ class Fetcher:
             else:
                 time.sleep(wait_time)
 
+    def _domain_semaphore(self, domain: str) -> threading.BoundedSemaphore | None:
+        if self.per_domain_concurrency <= 0:
+            return None
+        with self._lock:
+            sem = self._domain_semaphores.get(domain)
+            if sem is None:
+                sem = threading.BoundedSemaphore(self.per_domain_concurrency)
+                self._domain_semaphores[domain] = sem
+            return sem
+
     def _sleep(self, seconds: float) -> None:
         if self.stop_event:
             self.stop_event.wait(timeout=seconds)
@@ -390,8 +483,6 @@ class Fetcher:
             )
 
         request_headers: dict[str, str] = {}
-        if self.rotate_user_agent:
-            request_headers["User-Agent"] = random.choice(USER_AGENTS)
         request_headers.update(self._conditional_headers(url))
 
         total_attempts = self.max_retries + 1
@@ -418,10 +509,24 @@ class Fetcher:
 
             try:
                 get_kwargs: dict[str, Any] = {"timeout": REQUEST_TIMEOUT, "allow_redirects": True}
-                if request_headers:
-                    get_kwargs["headers"] = request_headers
-                response = self.session.get(url, **get_kwargs)
+                attempt_headers = dict(request_headers)
+                if self.rotate_user_agent:
+                    attempt_headers["User-Agent"] = random.choice(USER_AGENTS)
+                if attempt_headers:
+                    get_kwargs["headers"] = attempt_headers
+                chosen_proxy: str | None = None
+                if len(self.proxy_pool) > 1:
+                    chosen_proxy = self.proxy_pool.next_proxy(domain)
+                    if chosen_proxy:
+                        get_kwargs["proxies"] = {"http": chosen_proxy, "https": chosen_proxy}
+                sem = self._domain_semaphore(domain)
+                if sem is not None:
+                    with sem:
+                        response = self.session.get(url, **get_kwargs)
+                else:
+                    response = self.session.get(url, **get_kwargs)
             except Exception as exc:
+                self.proxy_pool.record_failure(chosen_proxy)
                 last_error = exc
                 last_category = classify_error(exc)
                 if self.stop_event and self.stop_event.is_set():
@@ -445,6 +550,7 @@ class Fetcher:
             last_status = status_code
 
             if status_code == 304:
+                self.proxy_pool.record_success(chosen_proxy)
                 self.circuit.record_success(domain)
                 if self.rate_limiter is not None:
                     self.rate_limiter.record_success(domain)
@@ -466,6 +572,7 @@ class Fetcher:
                 last_category = category
                 retry_after = _parse_retry_after(getattr(response, "headers", {}).get("Retry-After"))
                 if status_code >= 500 or status_code == 429:
+                    self.proxy_pool.record_failure(chosen_proxy)
                     self.circuit.record_failure(domain)
                     if not self.circuit.allow(domain):
                         self.logger.warning("Circuit breaker opened for %s after HTTP %s", domain, status_code)
@@ -491,6 +598,7 @@ class Fetcher:
                 raise NonHtmlContent(f"Non-HTML content type: {content_type}", url, status_code)
 
             text = str(getattr(response, "text", "") or "")
+            self.proxy_pool.record_success(chosen_proxy)
             self.circuit.record_success(domain)
             if self.rate_limiter is not None:
                 self.rate_limiter.record_success(domain)

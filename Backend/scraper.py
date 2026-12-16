@@ -31,6 +31,8 @@ def scrape_url(
     output_dir: str | None = None,
     impersonate: str | bool | None = None,
     proxy: str | None = None,
+    proxies: str | list[str] | None = None,
+    rotate_user_agent: bool = False,
     delay: float = 0.0,
     infinite_scroll: bool = False,
     max_scrolls: int = 10,
@@ -53,6 +55,8 @@ def scrape_url(
         delay=delay,
         impersonate=impersonate,
         proxy=proxy,
+        proxies=proxies,
+        rotate_user_agent=rotate_user_agent,
     )
     should_render = bool(render_js or infinite_scroll)
     owns_renderer = renderer is None and should_render

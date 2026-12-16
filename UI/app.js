@@ -89,6 +89,9 @@
   const dryRunInput = document.getElementById("dryRunInput");
   const impersonateInput = document.getElementById("impersonateInput");
   const proxyInput = document.getElementById("proxyInput");
+  const proxyPoolInput = document.getElementById("proxyPoolInput");
+  const perDomainConcurrencyInput = document.getElementById("perDomainConcurrencyInput");
+  const rotateUaInput = document.getElementById("rotateUaInput");
   const webhookUrlInput = document.getElementById("webhookUrlInput");
   const incrementalInput = document.getElementById("incrementalInput");
   const checkpointInput = document.getElementById("checkpointInput");
@@ -744,6 +747,11 @@
       if (sidebarOutputLabel) sidebarOutputLabel.textContent = "No folder selected";
     }
     if (webhookUrlInput) webhookUrlInput.value = "";
+    if (impersonateInput) impersonateInput.value = "chrome";
+    if (proxyInput) proxyInput.value = "";
+    if (proxyPoolInput) proxyPoolInput.value = "";
+    if (perDomainConcurrencyInput) perDomainConcurrencyInput.value = 0;
+    if (rotateUaInput) rotateUaInput.checked = false;
     selectorInput.value = "";
     excludeSelectorInput.value = "";
     if (schemaInput) schemaInput.value = "";
@@ -832,6 +840,9 @@
     const dlq = dlqInput ? dlqInput.checked : false;
     const impersonate = impersonateInput ? impersonateInput.value : "chrome";
     const proxy = proxyInput ? proxyInput.value.trim() : "";
+    const proxies = proxyPoolInput ? proxyPoolInput.value.trim() : "";
+    const perDomainConcurrency = perDomainConcurrencyInput ? Math.max(0, parseInt(perDomainConcurrencyInput.value, 10) || 0) : 0;
+    const rotateUserAgent = rotateUaInput ? rotateUaInput.checked : false;
     const webhookUrl = webhookUrlInput ? webhookUrlInput.value.trim() : "";
     const schemaField = parseSchemaField(schemaInput);
     if (schemaField.error) {
@@ -889,6 +900,9 @@
           dry_run: dryRun,
           impersonate,
           proxy,
+          proxies,
+          per_domain_concurrency: perDomainConcurrency,
+          rotate_user_agent: rotateUserAgent,
           webhook_url: webhookUrl,
           extract_media: enableMedia,
           media_mode: mediaMode,
