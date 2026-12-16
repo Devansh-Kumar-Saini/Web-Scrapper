@@ -483,6 +483,50 @@
                     </label>
 
                     <label class="toggle-card">
+                      <input type="checkbox" id="followPaginationInput" role="switch" aria-checked="false" />
+                      <div class="toggle-track">
+                        <span class="toggle-thumb"></span>
+                      </div>
+                      <div class="toggle-info">
+                        <span class="toggle-title">Follow pagination</span>
+                        <span class="toggle-desc">Detect next-page links/buttons and URL page-parameter patterns across multi-page listings.</span>
+                      </div>
+                    </label>
+
+                    <div class="form-layout-grid">
+                      <div class="input-block">
+                        <label for="paginationPatternInput" class="input-label">Page Parameter / URL Pattern (Optional)</label>
+                        <input type="text" id="paginationPatternInput" class="custom-input" placeholder="?page={page} or page" spellcheck="false" />
+                      </div>
+                      <div class="input-block">
+                        <label for="nextPageSelectorInput" class="input-label">Next-Page Selector (Optional)</label>
+                        <input type="text" id="nextPageSelectorInput" class="custom-input" placeholder="a.next, button.load-more" spellcheck="false" />
+                      </div>
+                    </div>
+
+                    <div class="form-layout-grid">
+                      <div class="input-block">
+                        <label for="maxPaginationPagesInput" class="input-label">Max Pagination Pages (0 = max pages)</label>
+                        <input type="number" id="maxPaginationPagesInput" class="custom-input" min="0" max="5000" value="0" />
+                      </div>
+                      <div class="input-block">
+                        <label for="maxScrollsInput" class="input-label">Max Infinite Scrolls</label>
+                        <input type="number" id="maxScrollsInput" class="custom-input" min="1" max="50" value="10" />
+                      </div>
+                    </div>
+
+                    <label class="toggle-card">
+                      <input type="checkbox" id="infiniteScrollInput" role="switch" aria-checked="false" />
+                      <div class="toggle-track">
+                        <span class="toggle-thumb"></span>
+                      </div>
+                      <div class="toggle-info">
+                        <span class="toggle-title">Infinite scroll (Playwright)</span>
+                        <span class="toggle-desc">Auto-scroll pages to load lazy-loaded items before extraction.</span>
+                      </div>
+                    </label>
+
+                    <label class="toggle-card">
                       <input type="checkbox" id="dryRunInput" role="switch" aria-checked="false" />
                       <div class="toggle-track">
                         <span class="toggle-thumb"></span>
@@ -1173,8 +1217,8 @@
             <div class="card" id="dlqCard" style="display: none;">
               <div class="card-header">
                 <div class="card-title-group">
-                  <h2 class="card-title">Failed URLs (Dead-Letter Queue)</h2>
-                  <span class="card-hint" id="dlqStatusText">No failures recorded</span>
+                  <h2 class="card-title">Failed URLs &amp; Error Diagnostics</h2>
+                  <span class="card-hint" id="dlqStatusText">No failures or selector warnings recorded</span>
                 </div>
                 <div class="terminal-toolbar">
                   <button type="button" id="refreshDlqBtn" class="btn btn-secondary btn-sm">Refresh</button>
@@ -1275,6 +1319,8 @@
                     </svg>
                     <span>Download ZIP</span>
                   </button>
+                  <button type="button" id="exportJsonCatalogBtn" class="btn btn-secondary btn-sm">Export JSON</button>
+                  <button type="button" id="exportCsvCatalogBtn" class="btn btn-secondary btn-sm">Export CSV</button>
                 </div>
               </div>
 
@@ -1375,6 +1421,8 @@
                     </svg>
                     <span>Download ZIP</span>
                   </button>
+                  <button type="button" id="exportJsonOutputBtn" class="btn btn-secondary btn-sm">Export JSON</button>
+                  <button type="button" id="exportCsvOutputBtn" class="btn btn-secondary btn-sm">Export CSV</button>
                   <button type="button" id="clearOutputBtn" class="btn btn-outline-danger btn-sm">
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                       <polyline points="3 6 5 6 21 6"/>

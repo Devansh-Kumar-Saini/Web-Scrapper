@@ -80,6 +80,12 @@
   const sitemapInput = document.getElementById("sitemapInput");
   const sitemapUrlInput = document.getElementById("sitemapUrlInput");
   const renderJsInput = document.getElementById("renderJsInput");
+  const followPaginationInput = document.getElementById("followPaginationInput");
+  const paginationPatternInput = document.getElementById("paginationPatternInput");
+  const nextPageSelectorInput = document.getElementById("nextPageSelectorInput");
+  const maxPaginationPagesInput = document.getElementById("maxPaginationPagesInput");
+  const infiniteScrollInput = document.getElementById("infiniteScrollInput");
+  const maxScrollsInput = document.getElementById("maxScrollsInput");
   const dryRunInput = document.getElementById("dryRunInput");
   const impersonateInput = document.getElementById("impersonateInput");
   const proxyInput = document.getElementById("proxyInput");
@@ -471,6 +477,8 @@
     const flags = [];
     if (sitemapActive || (sitemapUrlInput && sitemapUrlInput.value.trim())) flags.push("Sitemap");
     if (renderJsInput && renderJsInput.checked) flags.push("JS render");
+    if (followPaginationInput && followPaginationInput.checked) flags.push("Pagination");
+    if (infiniteScrollInput && infiniteScrollInput.checked) flags.push("Infinite scroll");
     if (dryRunInput && dryRunInput.checked) flags.push("Dry run");
     if (incrementalInput && incrementalInput.checked) flags.push("Incremental");
     if (checkpointInput && checkpointInput.checked) flags.push("Checkpointed");
@@ -492,6 +500,8 @@
   if (sitemapInput) sitemapInput.addEventListener("change", updateSetupSummary);
   if (sitemapUrlInput) sitemapUrlInput.addEventListener("input", updateSetupSummary);
   if (renderJsInput) renderJsInput.addEventListener("change", updateSetupSummary);
+  if (followPaginationInput) followPaginationInput.addEventListener("change", updateSetupSummary);
+  if (infiniteScrollInput) infiniteScrollInput.addEventListener("change", updateSetupSummary);
   if (dryRunInput) dryRunInput.addEventListener("change", updateSetupSummary);
   if (incrementalInput) incrementalInput.addEventListener("change", updateSetupSummary);
   if (checkpointInput) checkpointInput.addEventListener("change", updateSetupSummary);
@@ -713,6 +723,12 @@
     if (sitemapInput) sitemapInput.checked = false;
     if (sitemapUrlInput) sitemapUrlInput.value = "";
     if (renderJsInput) renderJsInput.checked = false;
+    if (followPaginationInput) followPaginationInput.checked = false;
+    if (paginationPatternInput) paginationPatternInput.value = "";
+    if (nextPageSelectorInput) nextPageSelectorInput.value = "";
+    if (maxPaginationPagesInput) maxPaginationPagesInput.value = 0;
+    if (infiniteScrollInput) infiniteScrollInput.checked = false;
+    if (maxScrollsInput) maxScrollsInput.value = 10;
     if (dryRunInput) dryRunInput.checked = false;
     if (incrementalInput) incrementalInput.checked = false;
     if (checkpointInput) checkpointInput.checked = true;
@@ -802,6 +818,12 @@
     const concurrency = concurrencyInput ? (parseInt(concurrencyInput.value, 10) || 5) : 5;
     const delay = delayInput ? (parseFloat(delayInput.value) >= 0 ? parseFloat(delayInput.value) : 0.2) : 0.2;
     const renderJs = renderJsInput ? renderJsInput.checked : false;
+    const followPagination = followPaginationInput ? followPaginationInput.checked : false;
+    const paginationPattern = paginationPatternInput ? paginationPatternInput.value.trim() : "";
+    const nextPageSelector = nextPageSelectorInput ? nextPageSelectorInput.value.trim() : "";
+    const maxPaginationPages = maxPaginationPagesInput ? Math.max(0, parseInt(maxPaginationPagesInput.value, 10) || 0) : 0;
+    const infiniteScroll = infiniteScrollInput ? infiniteScrollInput.checked : false;
+    const maxScrolls = maxScrollsInput ? Math.max(1, parseInt(maxScrollsInput.value, 10) || 10) : 10;
     const dryRun = dryRunInput ? dryRunInput.checked : false;
     const incremental = incrementalInput ? incrementalInput.checked : false;
     const checkpoint = checkpointInput ? checkpointInput.checked : true;
@@ -858,6 +880,12 @@
           sitemap,
           sitemap_url: sitemapUrl,
           render_js: renderJs,
+          follow_pagination: followPagination,
+          pagination_pattern: paginationPattern,
+          next_page_selector: nextPageSelector,
+          max_pagination_pages: maxPaginationPages,
+          infinite_scroll: infiniteScroll,
+          max_scrolls: maxScrolls,
           dry_run: dryRun,
           impersonate,
           proxy,
@@ -900,49 +928,73 @@
     }
   }
 
+  function renderDiagnosticsList(failures = [], warnings = [], errorSummary = {}, jobId = "") {
+    if (!dlqList || !dlqCard) return;
+    const totalIssues = failures.length + warnings.length;
+    const dlqEnabled = dlqInput ? dlqInput.checked : false;
+    dlqCard.style.display = (dlqEnabled || totalIssues > 0) ? "" : "none";
+    if (!totalIssues) {
+      dlqStatusText.textContent = "No failures or selector warnings recorded";
+      dlqList.innerHTML = '<p class="input-desc">Failed URLs and broken selector warnings will appear here with error details.</p>';
+      if (retryDlqBtn) retryDlqBtn.disabled = true;
+      return;
+    }
+    const summaryParts = Object.entries(errorSummary || {}).map(([k, v]) => `${k}: ${v}`);
+    const summaryText = summaryParts.length ? ` (${summaryParts.join(", ")})` : "";
+    dlqStatusText.textContent = `${failures.length} failed URL(s), ${warnings.length} selector warning(s)${summaryText}`;
+    if (retryDlqBtn) retryDlqBtn.disabled = failures.length === 0;
+    dlqList.innerHTML = "";
+    failures.slice(0, 100).forEach((failure) => {
+      const row = document.createElement("div");
+      row.className = "dlq-row";
+      const badge = document.createElement("span");
+      badge.className = "dlq-badge";
+      badge.textContent = failure.error_category || "unknown";
+      const url = document.createElement("span");
+      url.className = "dlq-url";
+      url.textContent = failure.url || "";
+      const meta = document.createElement("span");
+      meta.className = "dlq-meta";
+      meta.textContent = `${failure.status_code ? `HTTP ${failure.status_code} · ` : ""}${failure.message || `attempts ${failure.attempts || 1}`}`;
+      row.append(badge, url, meta);
+      row.title = failure.message || "";
+      dlqList.appendChild(row);
+    });
+    warnings.slice(0, 100).forEach((warn) => {
+      const row = document.createElement("div");
+      row.className = "dlq-row";
+      const badge = document.createElement("span");
+      badge.className = "dlq-badge";
+      badge.textContent = warn.type || "selector_warning";
+      const url = document.createElement("span");
+      url.className = "dlq-url";
+      url.textContent = warn.url || "";
+      const meta = document.createElement("span");
+      meta.className = "dlq-meta";
+      meta.textContent = warn.message || "";
+      row.append(badge, url, meta);
+      row.title = warn.message || "";
+      dlqList.appendChild(row);
+    });
+  }
+
   async function refreshFailures(jobId = state.currentJobId) {
     if (!dlqList || !dlqCard) return;
-    if (dlqInput && !dlqInput.checked) return;
     const params = new URLSearchParams();
     if (jobId) params.set("job_id", jobId);
     const outputDir = getSelectedOutputDir() || (state.isContainer ? state.defaultOutputDir : "");
     if (outputDir) params.set("output_dir", outputDir);
     try {
-      const resp = await fetch(`/api/scrape/failures?${params.toString()}`);
-      const data = await resp.json();
-      if (!resp.ok) throw new Error(data.error || "Could not load failures");
-      const failures = data.failures || [];
-      if (!failures.length) {
-        dlqStatusText.textContent = "No failures recorded";
-        dlqList.innerHTML = '<p class="input-desc">Failed URLs will appear here with their error category. Retrying resumes the same checkpoint and only re-runs this list.</p>';
-        retryDlqBtn.disabled = true;
-        return;
-      }
-      dlqStatusText.textContent = `${failures.length} failed URL(s) for job ${data.job_id || "(latest)"}`;
-      retryDlqBtn.disabled = false;
-      dlqList.innerHTML = "";
-      failures.slice(0, 100).forEach((failure) => {
-        const row = document.createElement("div");
-        row.className = "dlq-row";
-        const badge = document.createElement("span");
-        badge.className = "dlq-badge";
-        badge.textContent = failure.error_category || "unknown";
-        const url = document.createElement("span");
-        url.className = "dlq-url";
-        url.textContent = failure.url || "";
-        const meta = document.createElement("span");
-        meta.className = "dlq-meta";
-        meta.textContent = `attempts ${failure.attempts || 0}${failure.status_code ? ` · HTTP ${failure.status_code}` : ""}`;
-        row.append(badge, url, meta);
-        row.title = failure.message || "";
-        dlqList.appendChild(row);
-      });
-      if (failures.length > 100) {
-        const more = document.createElement("p");
-        more.className = "input-desc";
-        more.textContent = `Showing the first 100 of ${failures.length} failed URLs.`;
-        dlqList.appendChild(more);
-      }
+      const [failResp, logsResp] = await Promise.all([
+        fetch(`/api/scrape/failures?${params.toString()}`),
+        fetch(`/api/scrape/logs?${params.toString()}`),
+      ]);
+      const failData = failResp.ok ? await failResp.json() : {};
+      const logsData = logsResp.ok ? await logsResp.json() : {};
+      const failures = (failData.failures && failData.failures.length) ? failData.failures : (logsData.failed_urls || []);
+      const warnings = logsData.selector_warnings || [];
+      const errorSummary = (logsData.summary && logsData.summary.error_summary) || {};
+      renderDiagnosticsList(failures, warnings, errorSummary, failData.job_id || logsData.job_id || "");
     } catch (err) {
       dlqStatusText.textContent = "Could not load failures";
       console.warn(err);
@@ -1396,12 +1448,24 @@
       addDiscoveredMedia(snap.recent_media);
     }
 
+    if (snap.failures || snap.selector_warnings) {
+      renderDiagnosticsList(
+        snap.failures || [],
+        snap.selector_warnings || [],
+        snap.error_summary || {},
+        snap.job_id || ""
+      );
+    }
     updateStatus(snap.status || "idle", snap.error_message, Boolean(snap.dry_run));
   }
 
   function applyStats(snap) {
     if (snap.status && snap.status !== "running" && state.isRunning) {
       updateStatus(snap.status, snap.error_message, Boolean(snap.dry_run));
+      refreshFailures(snap.job_id || state.currentJobId);
+    }
+    if ((snap.pages_failed > 0 || snap.selector_warnings_count > 0) && dlqCard) {
+      dlqCard.style.display = "";
     }
 
     const crawled = Number(snap.pages_crawled) || 0;
@@ -2288,6 +2352,46 @@
     downloadZipCatalogBtn.addEventListener("click", downloadResultsZip);
   }
 
+  async function exportDatasetFile(format) {
+    if (state.isRunning) {
+      showToast("Wait for the current crawl to finish before exporting.", "warn");
+      return;
+    }
+    const outDir = getSelectedOutputDir() || (state.isContainer ? state.defaultOutputDir : "");
+    if (!outDir) {
+      showToast("Choose a folder with Browse before exporting results.", "warn");
+      return;
+    }
+    const exportUrl = `/api/results/export?output_dir=${encodeURIComponent(outDir)}&format=${encodeURIComponent(format)}`;
+    try {
+      const checkResp = await fetch(exportUrl, { method: "HEAD" });
+      if (!checkResp.ok) {
+        const errResp = await fetch(exportUrl);
+        const errData = await errResp.json().catch(() => ({}));
+        throw new Error(errData.error || `Export failed (${checkResp.status})`);
+      }
+      const link = document.createElement("a");
+      link.style.display = "none";
+      link.href = exportUrl;
+      link.setAttribute("download", "");
+      document.body.appendChild(link);
+      link.click();
+      setTimeout(() => link.remove(), 1000);
+      showToast(`Exported ${format.toUpperCase()} dataset!`, "success");
+    } catch (err) {
+      showToast(`Export failed: ${err.message}`, "error");
+    }
+  }
+
+  const exportJsonCatalogBtn = document.getElementById("exportJsonCatalogBtn");
+  const exportCsvCatalogBtn = document.getElementById("exportCsvCatalogBtn");
+  const exportJsonOutputBtn = document.getElementById("exportJsonOutputBtn");
+  const exportCsvOutputBtn = document.getElementById("exportCsvOutputBtn");
+  if (exportJsonCatalogBtn) exportJsonCatalogBtn.addEventListener("click", () => exportDatasetFile("json"));
+  if (exportCsvCatalogBtn) exportCsvCatalogBtn.addEventListener("click", () => exportDatasetFile("csv"));
+  if (exportJsonOutputBtn) exportJsonOutputBtn.addEventListener("click", () => exportDatasetFile("json"));
+  if (exportCsvOutputBtn) exportCsvOutputBtn.addEventListener("click", () => exportDatasetFile("csv"));
+
   clearOutputBtn.addEventListener("click", async () => {
     const confirmed = confirm("Are you sure you want to delete all scraped files in the output directory?");
     if (!confirmed) return;
@@ -2414,6 +2518,7 @@
       chunkOverlap: 200,
       includePattern: "*/product/*, */item/*, */catalogue/*",
       excludePattern: "*cart*, *checkout*, *login*",
+      followPagination: true,
     },
     seedsonly: {
       format: "txt",
@@ -2473,6 +2578,7 @@
       chunkOverlapInput.value = recipe.chunkOverlap;
       includePatternInput.value = recipe.includePattern;
       excludePatternInput.value = recipe.excludePattern;
+      if (followPaginationInput) followPaginationInput.checked = Boolean(recipe.followPagination);
 
       updateSetupSummary();
       showToast(`Applied preset recipe: ${btn.closest(".recipe-card").querySelector("h3").textContent}`, "success");
