@@ -2630,6 +2630,23 @@
       includePattern: "*/docs/*, */guide/*",
       excludePattern: "*login*, *.pdf",
     },
+    sitemap: {
+      format: "txt",
+      depth: 0,
+      maxPages: 500,
+      sameDomain: true,
+      selector: "",
+      excludeSelector: "",
+      chunkSize: 0,
+      chunkOverlap: 0,
+      includePattern: "",
+      excludePattern: "",
+      sitemap: true,
+      sitemapUrl: "",
+      dryRun: true,
+      extractMedia: false,
+      followPagination: false,
+    },
   };
 
   applyRecipeBtns.forEach((btn) => {
@@ -2665,6 +2682,17 @@
       includePatternInput.value = recipe.includePattern;
       excludePatternInput.value = recipe.excludePattern;
       if (followPaginationInput) followPaginationInput.checked = Boolean(recipe.followPagination);
+      if (recipe.sitemap !== undefined && sitemapInput) sitemapInput.checked = Boolean(recipe.sitemap);
+      if (recipe.sitemapUrl !== undefined && sitemapUrlInput) sitemapUrlInput.value = recipe.sitemapUrl;
+      if (recipe.dryRun !== undefined && dryRunInput) dryRunInput.checked = Boolean(recipe.dryRun);
+      if (recipe.extractMedia !== undefined) {
+        const mediaToggle = document.getElementById("enableMediaExtractor");
+        if (mediaToggle) mediaToggle.checked = Boolean(recipe.extractMedia);
+        if (!recipe.extractMedia) {
+          const downloadMedia = document.getElementById("downloadMediaFiles");
+          if (downloadMedia) downloadMedia.checked = false;
+        }
+      }
 
       updateSetupSummary();
       showToast(`Applied preset recipe: ${btn.closest(".recipe-card").querySelector("h3").textContent}`, "success");
