@@ -1263,6 +1263,23 @@
                 </div>
                 <div class="telemetry-sub">Session avg <span id="monitorRateAvgVal">0.0</span> p/s</div>
               </div>
+
+              <div class="telemetry-card telemetry-card-velocity">
+                <div class="telemetry-head">
+                  <span class="telemetry-label">Media / Second</span>
+                  <span class="telemetry-peak" id="monitorMediaRatePeakVal">peak 0.0 m/s</span>
+                </div>
+                <div class="telemetry-val telemetry-velocity-val">
+                  <span id="monitorMediaRateVal">0.0</span>
+                  <span class="telemetry-velocity-unit">m/s</span>
+                </div>
+                <div class="telemetry-sparkline-wrap">
+                  <svg class="telemetry-sparkline" viewBox="0 0 100 24" preserveAspectRatio="none" role="img" aria-label="Media downloads per second during the current session">
+                    <polyline id="monitorMediaRateSparkline" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke" points="0,22 100,22" />
+                  </svg>
+                </div>
+                <div class="telemetry-sub">Session avg <span id="monitorMediaRateAvgVal">0.0</span> m/s</div>
+              </div>
             </div>
 
             <!-- Active URL Ticker Box -->
@@ -1568,6 +1585,21 @@
                   <span class="tag-meta">High Page Cap</span>
                 </div>
                 <button type="button" class="btn btn-secondary apply-recipe-btn" data-preset="deepdocs">Apply Preset</button>
+              </div>
+
+              <!-- Recipe 5 -->
+              <div class="recipe-card" data-preset="sitemap">
+                <div class="recipe-head">
+                  <h3 class="recipe-title">Sitemap URLs Only</h3>
+                  <span class="tag">URL List</span>
+                </div>
+                <p class="recipe-desc">Discovers URLs from <code>sitemap.xml</code> (or your custom sitemap URL) and lists them without extracting or saving any page content or media.</p>
+                <div class="recipe-tags">
+                  <span class="tag-meta">Sitemap Discovery</span>
+                  <span class="tag-meta">Dry Run</span>
+                  <span class="tag-meta">No Content / Media</span>
+                </div>
+                <button type="button" class="btn btn-secondary apply-recipe-btn" data-preset="sitemap">Apply Preset</button>
               </div>
             </div>
           </div>
