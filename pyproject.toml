@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "website-scraper"
-version = "1.1.0"
-description = "A free, self-hosted, developer-first web scraper and crawler with Markdown/JSON output."
+version = "1.2.0"
+description = "A free, self-hosted, developer-first web scraper and crawler with Markdown/JSON output, media downloader, and web UI."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { file = "LICENSE" }
@@ -44,6 +44,13 @@ dev = [
   "ruff>=0.6",
   "mypy>=1.10",
 ]
+all = [
+  "playwright>=1.40.0",
+  "gunicorn>=21.2.0",
+  "pytest>=8.0",
+  "ruff>=0.6",
+  "mypy>=1.10",
+]
 
 [project.scripts]
 website-scraper = "main:main"
@@ -56,6 +63,10 @@ Documentation = "https://github.com/Devansh-Kumar-Saini/Web-Scrapper#readme"
 [tool.setuptools]
 packages = ["Backend"]
 py-modules = ["main"]
+include-package-data = true
+
+[tool.setuptools.data-files]
+"UI" = ["UI/index.html", "UI/app.js", "UI/styles.css"]
 
 [tool.ruff]
 line-length = 120

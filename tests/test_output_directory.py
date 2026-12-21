@@ -1,12 +1,21 @@
 """Tests for native folder picker and custom output directory support."""
 
+import json
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from Backend.app import PROJECT_ROOT, _pick_folder_native, _resolve_output_dir, app
+from Backend.app import (
+    PROJECT_ROOT,
+    JobManager,
+    _download_folder_name,
+    _ensure_download_dir,
+    _pick_folder_native,
+    _resolve_output_dir,
+    app,
+)
 from Backend.writer import OutputWriter
 
 
@@ -208,6 +217,230 @@ class TestOutputDirectory(unittest.TestCase):
         self.assertEqual(data["snapshot"]["pages_crawled"], 0)
         self.assertEqual(job_manager.state.pages_crawled, 0)
         self.assertEqual(job_manager.state.status, "idle")
+
+
+class TestDownloadsSubfolder(unittest.TestCase):
+    def setUp(self):
+        self.client = app.test_client()
+
+    def test_folder_name_from_url(self):
+        self.assertEqual(_download_folder_name(["https://www.abc.com"]), "abc-web-scrapper")
+        self.assertEqual(_download_folder_name(["https://example.com/page"]), "example-web-scrapper")
+        self.assertEqual(
+            _download_folder_name(["https://www.abc.com", "https://www.xyz.com"]),
+            "multi-web-scrapper",
+        )
+
+    def test_ensure_download_dir_creates_and_reuses(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            base = Path(tmp_dir)
+            urls = ["https://www.abc.com"]
+            downloads = _ensure_download_dir(base, urls)
+            self.assertEqual(downloads, (base / "abc-web-scrapper").resolve())
+            self.assertTrue(downloads.is_dir())
+
+            marker = downloads / "existing.txt"
+            marker.write_text("keep me", encoding="utf-8")
+            reused = _ensure_download_dir(base, urls)
+            self.assertEqual(reused, downloads)
+            self.assertTrue(marker.is_file())
+            self.assertFalse((downloads / "abc-web-scrapper").exists())
+
+    def test_ensure_download_dir_does_not_nest_inside_scrape_folder(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            downloads = Path(tmp_dir) / "abc-web-scrapper"
+            downloads.mkdir()
+            result = _ensure_download_dir(downloads, ["https://www.abc.com"])
+            self.assertEqual(result, downloads.resolve())
+            self.assertFalse((downloads / "abc-web-scrapper").exists())
+
+    def test_pick_folder_creates_url_named_subfolder(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            with patch("Backend.app._pick_folder_native", return_value=(False, tmp_dir, "")):
+                resp = self.client.post(
+                    "/api/system/pick-folder",
+                    json={"urls": "https://www.abc.com"},
+                )
+            self.assertEqual(resp.status_code, 200)
+            data = resp.get_json()
+            expected = (Path(tmp_dir) / "abc-web-scrapper").resolve()
+            self.assertEqual(data["path"], str(Path(tmp_dir).resolve()))
+            self.assertEqual(data["download_dir"], str(expected))
+            self.assertTrue(expected.is_dir())
+
+    def test_pick_folder_with_multiple_urls_uses_multi_folder(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            with patch("Backend.app._pick_folder_native", return_value=(False, tmp_dir, "")):
+                resp = self.client.post(
+                    "/api/system/pick-folder",
+                    json={"urls": "https://www.abc.com\nhttps://www.xyz.com"},
+                )
+            self.assertEqual(resp.status_code, 200)
+            data = resp.get_json()
+            expected = (Path(tmp_dir) / "multi-web-scrapper").resolve()
+            self.assertEqual(data["download_dir"], str(expected))
+            self.assertTrue(expected.is_dir())
+
+    def test_pick_folder_reports_error_when_subfolder_is_a_file(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            (Path(tmp_dir) / "abc-web-scrapper").write_text("not a folder", encoding="utf-8")
+            with patch("Backend.app._pick_folder_native", return_value=(False, tmp_dir, "")):
+                resp = self.client.post(
+                    "/api/system/pick-folder",
+                    json={"urls": ["https://www.abc.com"]},
+                )
+            self.assertEqual(resp.status_code, 400)
+            self.assertIn("abc-web-scrapper", resp.get_json().get("error", ""))
+
+    def test_start_rejects_invalid_download_folder_path(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            (Path(tmp_dir) / "abc-web-scrapper").write_text("not a folder", encoding="utf-8")
+            resp = self.client.post(
+                "/api/scrape/start",
+                json={"urls": ["https://www.abc.com"], "output_dir": tmp_dir},
+            )
+            self.assertEqual(resp.status_code, 400)
+            self.assertIn("abc-web-scrapper", resp.get_json().get("error", ""))
+
+    @patch("Backend.app.Crawler")
+    def test_worker_saves_pages_media_and_archives_in_url_folder(self, mock_crawler_cls):
+        page = MagicMock()
+        page.url = "https://example.com/one"
+        page.depth = 0
+        page.html = "<html><head><title>One</title></head><body><p>Hello</p><img src='/pic.png'></body></html>"
+        page.status_code = 200
+        page.unchanged = False
+        page.extracted_document = None
+        mock_inst = MagicMock()
+        mock_inst.skipped_reasons = []
+        mock_inst.crawl.return_value = [page]
+        mock_crawler_cls.return_value = mock_inst
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            base = Path(tmp_dir)
+            manager = JobManager()
+            manager._run_crawler_worker(
+                urls=["https://www.example.com/one"],
+                depth=0,
+                max_pages=1,
+                same_domain=True,
+                output_dir_str=tmp_dir,
+                output_format="json",
+                extract_media=True,
+                download_media=False,
+                concurrency=1,
+                delay=0.0,
+            )
+
+            downloads = base / "example-web-scrapper"
+            self.assertTrue(downloads.is_dir())
+            self.assertTrue((downloads / "index.json").is_file())
+            self.assertTrue((downloads / "media_manifest.json").is_file())
+            self.assertFalse((base / "index.json").exists())
+
+            results = self.client.get(f"/api/results?output_dir={tmp_dir}").get_json()
+            self.assertEqual(results["total_pages"], 1)
+            self.assertEqual(results["download_dir"], str(downloads.resolve()))
+
+            media_resp = self.client.get(f"/api/media?output_dir={tmp_dir}").get_json()
+            self.assertEqual(media_resp["total_media"], 1)
+
+            first = self.client.get(f"/api/results/download?output_dir={tmp_dir}")
+            second = self.client.get(f"/api/results/download?output_dir={tmp_dir}")
+            self.assertEqual(first.status_code, 200)
+            self.assertEqual(second.status_code, 200)
+            archives = list((downloads / "archives").glob("*.zip"))
+            self.assertEqual(len(archives), 2)
+
+            manifest = downloads / "media_manifest.json"
+            manifest.write_text(
+                json.dumps([{
+                    "page_url": "https://example.com/one",
+                    "media_type": "image",
+                    "media_url": "https://example.com/pic.png",
+                    "filename": "pic.png",
+                }]),
+                encoding="utf-8",
+            )
+            with patch("Backend.media.download_media_file") as mock_dl:
+                def _fake_dl(item, out_dir, session=None):
+                    target = Path(out_dir) / "media" / item.media_type / item.filename
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(b"img")
+                    item.download_status = "downloaded"
+                    item.downloaded_path = f"media/{item.media_type}/{item.filename}"
+                    return True
+
+                mock_dl.side_effect = _fake_dl
+                dl_resp = self.client.post(
+                    "/api/media/download", json={"output_dir": tmp_dir}
+                )
+            self.assertEqual(dl_resp.status_code, 200)
+            self.assertEqual(dl_resp.get_json()["download_dir"], str(downloads.resolve()))
+            self.assertTrue((downloads / "media" / "image" / "pic.png").is_file())
+
+    def test_folder_name_handles_bare_domain_and_string_input(self):
+        self.assertEqual(_download_folder_name(["www.abc.com"]), "abc-web-scrapper")
+        self.assertEqual(_download_folder_name("https://www.abc.com"), "abc-web-scrapper")
+        self.assertEqual(_download_folder_name("www.abc.com"), "abc-web-scrapper")
+
+    def test_pick_folder_keeps_legacy_output_root(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            base = Path(tmp_dir)
+            (base / "index.json").write_text("[]", encoding="utf-8")
+            with patch("Backend.app._pick_folder_native", return_value=(False, tmp_dir, "")):
+                resp = self.client.post(
+                    "/api/system/pick-folder",
+                    json={"urls": ["https://www.abc.com"]},
+                )
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(resp.get_json()["download_dir"], str(base.resolve()))
+            self.assertFalse((base / "abc-web-scrapper").exists())
+
+    def test_scrape_logs_prefers_subfolder_over_stale_legacy_root(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            base = Path(tmp_dir)
+            (base / "run_log.json").write_text(json.dumps({"job_id": "legacy"}), encoding="utf-8")
+            subfolder = base / "abc-web-scrapper"
+            subfolder.mkdir()
+            (subfolder / "run_log.json").write_text(json.dumps({"job_id": "sub"}), encoding="utf-8")
+            resp = self.client.get(f"/api/scrape/logs?output_dir={tmp_dir}")
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(resp.get_json()["job_id"], "sub")
+
+    def test_media_clear_only_clears_effective_download_dir(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            base = Path(tmp_dir)
+            older = base / "old-web-scrapper"
+            newer = base / "new-web-scrapper"
+            (older / "media").mkdir(parents=True)
+            (newer / "media").mkdir(parents=True)
+            old_file = older / "media" / "keep.png"
+            new_file = newer / "media" / "drop.png"
+            old_file.write_bytes(b"keep")
+            new_file.write_bytes(b"drop")
+            import os
+            os.utime(older, (1000, 1000))
+            os.utime(newer, (2000, 2000))
+
+            resp = self.client.post(
+                "/api/media/clear",
+                json={"output_dir": tmp_dir, "delete_files": True},
+            )
+            self.assertEqual(resp.status_code, 200)
+            self.assertFalse(new_file.exists())
+            self.assertTrue(old_file.exists())
+
+    def test_media_download_handles_string_urls_without_multi(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            base = Path(tmp_dir)
+            resp = self.client.post(
+                "/api/media/download",
+                json={"output_dir": tmp_dir, "urls": "https://www.abc.com"},
+            )
+            self.assertEqual(resp.status_code, 404)
+            self.assertTrue((base / "abc-web-scrapper").is_dir())
+            self.assertFalse((base / "multi-web-scrapper").exists())
 
 
 if __name__ == "__main__":

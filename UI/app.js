@@ -29,6 +29,11 @@
     latestCrawled: 0,
     sessionAvgRate: 0,
     peakRate: 0,
+    mediaVelocitySamples: [],
+    lastMediaVelocityTick: null,
+    latestMediaDownloaded: 0,
+    sessionAvgMediaRate: 0,
+    peakMediaRate: 0,
     catalogRenderLimit: 100,
     isContainer: false,
     defaultOutputDir: "./output",
@@ -157,11 +162,15 @@
   const monitorSavedVal = document.getElementById("monitorSavedVal");
   const monitorSkippedVal = document.getElementById("monitorSkippedVal");
   const monitorElapsedVal = document.getElementById("monitorElapsedVal");
-  const monitorVelocityCard = document.querySelector(".telemetry-card-velocity");
+  const monitorVelocityCards = document.querySelectorAll(".telemetry-card-velocity");
   const monitorRateVal = document.getElementById("monitorRateVal");
   const monitorRatePeakVal = document.getElementById("monitorRatePeakVal");
   const monitorRateAvgVal = document.getElementById("monitorRateAvgVal");
   const monitorRateSparkline = document.getElementById("monitorRateSparkline");
+  const monitorMediaRateVal = document.getElementById("monitorMediaRateVal");
+  const monitorMediaRatePeakVal = document.getElementById("monitorMediaRatePeakVal");
+  const monitorMediaRateAvgVal = document.getElementById("monitorMediaRateAvgVal");
+  const monitorMediaRateSparkline = document.getElementById("monitorMediaRateSparkline");
   const monitorDepthTag = document.getElementById("monitorDepthTag");
   const monitorUrlText = document.getElementById("monitorUrlText");
   const terminalConsole = document.getElementById("terminalConsole");
@@ -570,8 +579,9 @@
     if (state.isContainer) {
       const containerPath = state.defaultOutputDir || "./output";
       setSelectedOutputDir(containerPath, "Docker volume");
+      if (outputDirHint) outputDirHint.textContent = "Files are saved in a subfolder named from the URL inside the Docker volume";
       showToast(
-        "Running in Docker: files are saved to './output', which is mounted to the 'output' folder on your computer. Use Download ZIP to export them.",
+        "Running in Docker: files are saved to a subfolder named from your URL inside './output', which is mounted to the 'output' folder on your computer. Use Download ZIP to export them.",
         "info",
         6500
       );
@@ -582,7 +592,15 @@
     try {
       browseDirBtn.disabled = true;
       browseDirBtn.innerHTML = `<span>Browsing...</span>`;
-      const resp = await fetch("/api/system/pick-folder", { method: "POST" });
+      const pickPayload = {
+        urls: urlInput ? urlInput.value.trim() : "",
+        sitemap_url: sitemapUrlInput ? sitemapUrlInput.value.trim() : "",
+      };
+      const resp = await fetch("/api/system/pick-folder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(pickPayload),
+      });
       if (!resp.ok) {
         let errMsg = `HTTP ${resp.status}`;
         try {
@@ -603,6 +621,7 @@
         state.isContainer = true;
         const containerPath = data.path || state.defaultOutputDir || "./output";
         setSelectedOutputDir(containerPath, "Docker volume");
+        if (outputDirHint) outputDirHint.textContent = "Files are saved in a subfolder named from the URL inside the Docker volume";
         if (browseDirBtn) {
           browseDirBtn.title = "Docker controls this folder through a mounted volume";
         }
@@ -616,9 +635,20 @@
         if (sidebarOutputLabel) {
           sidebarOutputLabel.textContent = data.path.length > 18 ? "..." + data.path.slice(-16) : data.path;
         }
+        const downloadDir = data.download_dir || "";
+        if (outputDirHint) {
+          outputDirHint.textContent = downloadDir
+            ? `Download folder: ${downloadDir}`
+            : "Subfolder will be named from the URL when you start";
+        }
         fetchSavedPages();
         fetchOutputDirectory();
-        showToast(`Output location selected: ${data.path}`, "success");
+        showToast(
+          downloadDir
+            ? `Output selected. Files will be saved in ${downloadDir}`
+            : `Output location selected: ${data.path}`,
+          "success"
+        );
       } else if (data.error) {
         showToast(data.error, "error");
       }
@@ -1240,7 +1270,7 @@
     monitorElapsedVal.textContent = `${sec}s`;
   }
 
-  // --- Live throughput (pages/second) sampling & sparkline -----------------
+  // --- Live throughput (pages/second & media/second) sampling & sparklines --
   const VELOCITY_SAMPLE_LIMIT = 40;
 
   function resetVelocity() {
@@ -1250,14 +1280,21 @@
     state.latestCrawled = 0;
     state.sessionAvgRate = 0;
     state.peakRate = 0;
+    state.mediaVelocitySamples = [];
+    state.lastMediaVelocityTick = null;
+    state.latestMediaDownloaded = 0;
+    state.sessionAvgMediaRate = 0;
+    state.peakMediaRate = 0;
     updateVelocityDisplay();
   }
 
   function startVelocitySampling() {
     if (state.velocityTimer) return;
-    state.lastVelocityTick = { time: Date.now(), crawled: state.latestCrawled };
+    const now = Date.now();
+    state.lastVelocityTick = { time: now, crawled: state.latestCrawled };
+    state.lastMediaVelocityTick = { time: now, downloaded: state.latestMediaDownloaded };
     state.velocityTimer = setInterval(sampleVelocity, 1000);
-    if (monitorVelocityCard) monitorVelocityCard.classList.add("is-active");
+    monitorVelocityCards.forEach((card) => card.classList.add("is-active"));
   }
 
   function stopVelocitySampling() {
@@ -1266,31 +1303,51 @@
       state.velocityTimer = null;
     }
     state.lastVelocityTick = null;
-    if (monitorVelocityCard) monitorVelocityCard.classList.remove("is-active");
+    state.lastMediaVelocityTick = null;
+    monitorVelocityCards.forEach((card) => card.classList.remove("is-active"));
   }
 
   function sampleVelocity() {
     if (!state.isRunning) return;
 
     const now = Date.now();
+
+    // Pages per second
     const crawled = state.latestCrawled;
     const previous = state.lastVelocityTick;
-
     if (!previous) {
       state.lastVelocityTick = { time: now, crawled };
-      return;
+    } else {
+      const deltaSeconds = (now - previous.time) / 1000;
+      const deltaPages = Math.max(0, crawled - previous.crawled);
+      const rate = deltaSeconds > 0 ? deltaPages / deltaSeconds : 0;
+
+      state.lastVelocityTick = { time: now, crawled };
+      state.velocitySamples.push(rate);
+      if (state.velocitySamples.length > VELOCITY_SAMPLE_LIMIT) {
+        state.velocitySamples.shift();
+      }
+      state.peakRate = Math.max(state.peakRate, rate);
     }
 
-    const deltaSeconds = (now - previous.time) / 1000;
-    const deltaPages = Math.max(0, crawled - previous.crawled);
-    const rate = deltaSeconds > 0 ? deltaPages / deltaSeconds : 0;
+    // Media per second (media downloads)
+    const downloaded = state.latestMediaDownloaded;
+    const previousMedia = state.lastMediaVelocityTick;
+    if (!previousMedia) {
+      state.lastMediaVelocityTick = { time: now, downloaded };
+    } else {
+      const mediaDeltaSeconds = (now - previousMedia.time) / 1000;
+      const deltaMedia = Math.max(0, downloaded - previousMedia.downloaded);
+      const mediaRate = mediaDeltaSeconds > 0 ? deltaMedia / mediaDeltaSeconds : 0;
 
-    state.lastVelocityTick = { time: now, crawled };
-    state.velocitySamples.push(rate);
-    if (state.velocitySamples.length > VELOCITY_SAMPLE_LIMIT) {
-      state.velocitySamples.shift();
+      state.lastMediaVelocityTick = { time: now, downloaded };
+      state.mediaVelocitySamples.push(mediaRate);
+      if (state.mediaVelocitySamples.length > VELOCITY_SAMPLE_LIMIT) {
+        state.mediaVelocitySamples.shift();
+      }
+      state.peakMediaRate = Math.max(state.peakMediaRate, mediaRate);
     }
-    state.peakRate = Math.max(state.peakRate, rate);
+
     updateVelocityDisplay();
   }
 
@@ -1303,18 +1360,27 @@
     if (monitorRatePeakVal) monitorRatePeakVal.textContent = `peak ${(peak || 0).toFixed(1)} p/s`;
     if (monitorRateAvgVal) monitorRateAvgVal.textContent = (state.sessionAvgRate || 0).toFixed(1);
 
-    renderVelocitySparkline();
+    const mediaSamples = state.mediaVelocitySamples;
+    const currentMedia = mediaSamples.length ? mediaSamples[mediaSamples.length - 1] : state.sessionAvgMediaRate;
+    const peakMedia = Math.max(state.peakMediaRate, currentMedia);
+
+    if (monitorMediaRateVal) monitorMediaRateVal.textContent = (currentMedia || 0).toFixed(1);
+    if (monitorMediaRatePeakVal) monitorMediaRatePeakVal.textContent = `peak ${(peakMedia || 0).toFixed(1)} m/s`;
+    if (monitorMediaRateAvgVal) monitorMediaRateAvgVal.textContent = (state.sessionAvgMediaRate || 0).toFixed(1);
+
+    renderVelocitySparkline(monitorRateSparkline, state.velocitySamples, state.sessionAvgRate);
+    renderVelocitySparkline(monitorMediaRateSparkline, state.mediaVelocitySamples, state.sessionAvgMediaRate);
   }
 
-  function renderVelocitySparkline() {
-    if (!monitorRateSparkline) return;
+  function renderVelocitySparkline(target, rawSeries, sessionAvg) {
+    if (!target) return;
 
-    let series = state.velocitySamples.slice();
-    if (!series.length && state.sessionAvgRate > 0) {
-      series = [state.sessionAvgRate];
+    let series = rawSeries.slice();
+    if (!series.length && sessionAvg > 0) {
+      series = [sessionAvg];
     }
     if (!series.length) {
-      monitorRateSparkline.setAttribute("points", "0,22 100,22");
+      target.setAttribute("points", "0,22 100,22");
       return;
     }
 
@@ -1331,7 +1397,7 @@
       points.push(`100.00,${yFor(series[0]).toFixed(2)}`);
     }
 
-    monitorRateSparkline.setAttribute("points", points.join(" "));
+    target.setAttribute("points", points.join(" "));
   }
 
   // =========================================================================
@@ -1507,6 +1573,9 @@
 
     state.latestCrawled = crawled;
     state.sessionAvgRate = elapsed > 0 ? crawled / elapsed : 0;
+    const mediaDownloaded = Number(snap.media_downloaded) || 0;
+    state.latestMediaDownloaded = mediaDownloaded;
+    state.sessionAvgMediaRate = elapsed > 0 ? mediaDownloaded / elapsed : 0;
 
     if (monitorCrawledVal) monitorCrawledVal.textContent = crawled;
     if (monitorSavedVal) monitorSavedVal.textContent = snap.pages_saved ?? 0;
@@ -2231,6 +2300,10 @@
     if (monitorSavedVal) monitorSavedVal.textContent = "0";
     if (monitorSkippedVal) monitorSkippedVal.textContent = "0";
     if (monitorElapsedVal) monitorElapsedVal.textContent = "0.0s";
+    const mediaFoundEl = document.getElementById("monitorMediaFoundVal");
+    if (mediaFoundEl) mediaFoundEl.textContent = "0";
+    const mediaDownloadedEl = document.getElementById("monitorMediaDownloadedVal");
+    if (mediaDownloadedEl) mediaDownloadedEl.textContent = "0";
 
     // 3. Clear Active URL Ticker Box
     if (monitorDepthTag) monitorDepthTag.textContent = "Depth 0";
@@ -2578,6 +2651,23 @@
       includePattern: "*/docs/*, */guide/*",
       excludePattern: "*login*, *.pdf",
     },
+    sitemap: {
+      format: "txt",
+      depth: 0,
+      maxPages: 500,
+      sameDomain: true,
+      selector: "",
+      excludeSelector: "",
+      chunkSize: 0,
+      chunkOverlap: 0,
+      includePattern: "",
+      excludePattern: "",
+      sitemap: true,
+      sitemapUrl: "",
+      dryRun: true,
+      extractMedia: false,
+      followPagination: false,
+    },
   };
 
   applyRecipeBtns.forEach((btn) => {
@@ -2613,6 +2703,17 @@
       includePatternInput.value = recipe.includePattern;
       excludePatternInput.value = recipe.excludePattern;
       if (followPaginationInput) followPaginationInput.checked = Boolean(recipe.followPagination);
+      if (recipe.sitemap !== undefined && sitemapInput) sitemapInput.checked = Boolean(recipe.sitemap);
+      if (recipe.sitemapUrl !== undefined && sitemapUrlInput) sitemapUrlInput.value = recipe.sitemapUrl;
+      if (recipe.dryRun !== undefined && dryRunInput) dryRunInput.checked = Boolean(recipe.dryRun);
+      if (recipe.extractMedia !== undefined) {
+        const mediaToggle = document.getElementById("enableMediaExtractor");
+        if (mediaToggle) mediaToggle.checked = Boolean(recipe.extractMedia);
+        if (!recipe.extractMedia) {
+          const downloadMedia = document.getElementById("downloadMediaFiles");
+          if (downloadMedia) downloadMedia.checked = false;
+        }
+      }
 
       updateSetupSummary();
       showToast(`Applied preset recipe: ${btn.closest(".recipe-card").querySelector("h3").textContent}`, "success");
