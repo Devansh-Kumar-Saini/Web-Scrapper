@@ -12,11 +12,11 @@ All core milestones from the original architecture and feature specification are
 - [x] Markdown (`.md`) export with headings, lists, links, tables, images, and code blocks.
 - [x] Structured JSON and JSONL output with title, description, author, publish date, canonical URL, links, images, headings, and word count.
 - [x] Character-based chunking with configurable size and overlap.
-- [x] CSS selector targeting (`--selector`) and excluded selectors (`--exclude-selector`).
+- [x] CSS selector targeting and excluded selectors in the Web UI and API.
 - [x] XPath selector targeting and exclusions (`xpath:` prefix or `//`-style expressions).
 - [x] Structured schema extraction via a selector map with text, attribute, and multi-match fields.
 - [x] Strip chrome (ads, sidebars, cookie banners) before extraction.
-- [x] TXT, MD, JSON, JSONL, CSV, and SQLite writers plus `index.json` and `scrape_log.txt`.
+- [x] TXT, MD, JSON, JSONL, CSV, and SQLite writers plus `index.json`, `run_log.json`, and `scrape_log.txt` inside a URL-named download subfolder.
 
 ### Crawling Engine
 - [x] Concurrent worker pool with configurable concurrency.
@@ -33,8 +33,8 @@ All core milestones from the original architecture and feature specification are
 - [x] Instant single-page API (`GET`/`POST /api/scrape`) returning Markdown, text, HTML, or JSON.
 - [x] Background crawl API with start/stop/status endpoints.
 - [x] Live progress over Server-Sent Events (SSE).
-- [x] CLI support for `--stdout`, `--json`, `--dry-run`, `--config`, and `--webhook`.
-- [x] Web UI with advanced extraction panel, single-URL inspector, CSS/XPath selector preview, schema fields, and live logs.
+- [x] Server CLI (`--host`, `--port`, `--debug`, `--ui`) and dry-run discovery mode in the crawl API/UI.
+- [x] Web UI with extraction settings, CSS/XPath selectors, schema fields, URL pattern tester, media gallery, and live logs.
 - [x] ZIP download in original or converted formats (MD, TXT, JSON, JSONL, CSV, SQLite).
 - [x] Webhook completion callbacks with delivery retry.
 - [x] Importable Python library (`Crawler`, `scrape_url`).
@@ -46,8 +46,9 @@ All core milestones from the original architecture and feature specification are
 - [x] Multi-architecture Docker image (`linux/amd64`, `linux/arm64`) on GHCR.
 - [x] Automated Docker publishing via GitHub Actions.
 - [x] Headless-only Chromium image (~1.43 GB on disk, ~384 MB download).
-- [x] Comprehensive README with screenshots, CLI/API/library docs, and Docker guide.
-- [x] Test suite for phases 1–3 plus output-directory handling (99 tests).
+- [x] Comprehensive README with screenshots, API/library docs, output layout, configuration, testing, and CI/CD documentation.
+- [x] `requirements.txt`, `requirements-dev.txt`, and synchronized `pyproject.toml` extras/metadata (version 1.2.0).
+- [x] Test suite covering extraction, crawling, pagination, JS rendering, resilience, media, API endpoints, output folders, logs, and exports (180 tests).
 
 ---
 
@@ -105,6 +106,11 @@ This future plan focuses strictly on **core web scraping excellence, browser aut
 ### Phase 6: Scalability, Queuing & Crawl Resilience
 *Objective: Scale to 100,000+ page datasets with rock-solid fault tolerance and state resumption.*
 
+- [x] **URL-Named Output Subfolders**
+  - Single URL uses `<first-host-label>-web-scrapper`; multiple URLs use `multi-web-scrapper`.
+  - Pages, media, manifests, logs, and archives stay inside the subfolder; existing folders are reused without nesting.
+  - Older projects that saved files directly in the selected folder remain readable.
+
 - [x] **Incremental / Delta Crawling (Smart Change Detection)**
   - Content hashing (SHA-256) and HTTP cache validation (`ETag`, `Last-Modified`).
   - Respect sitemap `lastmod` timestamps to skip unchanged pages.
@@ -140,8 +146,8 @@ This future plan focuses strictly on **core web scraping excellence, browser aut
 - [x] **Media Extractor & Asset Downloader**
   - Extract and catalog all media links (Images, PDFs, Docs, PPTs, Videos) into `media_manifest.json` and `media_manifest.csv` with source page URL, media type, and media URL.
   - Configurable modes: combine with standard web scraping or run in media-only mode (skips regular page text/markdown files).
-  - Optional local downloading of binary media assets organized by category in `<output>/media/<category>/`.
-  - Full CLI (`--extract-media`, `--media-mode`, `--media-only`, `--download-media`, `--media-types`), REST API, and Web UI integration.
+  - Optional local downloading of binary media assets organized by category inside the crawl subfolder at `<selected-folder>/<url-name>-web-scrapper/media/<category>/`.
+  - REST API (`/api/media`, `/api/media/download`, `/api/media/clear`) and Web UI integration.
 
 - [ ] **Data Validation & Schema Assertions**
   - Validate extracted schema fields against JSON Schema or validation rules (e.g., regex patterns, required fields, numeric ranges).

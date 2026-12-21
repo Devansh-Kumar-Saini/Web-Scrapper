@@ -71,6 +71,10 @@ except ImportError:
 BACKEND_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = BACKEND_DIR.parent
 UI_DIR = PROJECT_ROOT / "UI"
+if not (UI_DIR / "index.html").is_file():
+    _installed_ui = Path(sys.prefix) / "UI"
+    if (_installed_ui / "index.html").is_file():
+        UI_DIR = _installed_ui
 
 app = Flask(__name__, static_folder=str(UI_DIR), static_url_path="")
 
