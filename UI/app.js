@@ -579,8 +579,9 @@
     if (state.isContainer) {
       const containerPath = state.defaultOutputDir || "./output";
       setSelectedOutputDir(containerPath, "Docker volume");
+      if (outputDirHint) outputDirHint.textContent = "Files are saved in a subfolder named from the URL inside the Docker volume";
       showToast(
-        "Running in Docker: files are saved to './output', which is mounted to the 'output' folder on your computer. Use Download ZIP to export them.",
+        "Running in Docker: files are saved to a subfolder named from your URL inside './output', which is mounted to the 'output' folder on your computer. Use Download ZIP to export them.",
         "info",
         6500
       );
@@ -591,7 +592,15 @@
     try {
       browseDirBtn.disabled = true;
       browseDirBtn.innerHTML = `<span>Browsing...</span>`;
-      const resp = await fetch("/api/system/pick-folder", { method: "POST" });
+      const pickPayload = {
+        urls: urlInput ? urlInput.value.trim() : "",
+        sitemap_url: sitemapUrlInput ? sitemapUrlInput.value.trim() : "",
+      };
+      const resp = await fetch("/api/system/pick-folder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(pickPayload),
+      });
       if (!resp.ok) {
         let errMsg = `HTTP ${resp.status}`;
         try {
@@ -612,6 +621,7 @@
         state.isContainer = true;
         const containerPath = data.path || state.defaultOutputDir || "./output";
         setSelectedOutputDir(containerPath, "Docker volume");
+        if (outputDirHint) outputDirHint.textContent = "Files are saved in a subfolder named from the URL inside the Docker volume";
         if (browseDirBtn) {
           browseDirBtn.title = "Docker controls this folder through a mounted volume";
         }
@@ -625,9 +635,20 @@
         if (sidebarOutputLabel) {
           sidebarOutputLabel.textContent = data.path.length > 18 ? "..." + data.path.slice(-16) : data.path;
         }
+        const downloadDir = data.download_dir || "";
+        if (outputDirHint) {
+          outputDirHint.textContent = downloadDir
+            ? `Download folder: ${downloadDir}`
+            : "Subfolder will be named from the URL when you start";
+        }
         fetchSavedPages();
         fetchOutputDirectory();
-        showToast(`Output location selected: ${data.path}`, "success");
+        showToast(
+          downloadDir
+            ? `Output selected. Files will be saved in ${downloadDir}`
+            : `Output location selected: ${data.path}`,
+          "success"
+        );
       } else if (data.error) {
         showToast(data.error, "error");
       }

@@ -313,7 +313,11 @@ def build_results_zip(output_dir: Path, target_format: str | None = None) -> byt
     every page is re-serialized in the requested format before zipping.
     """
     output_dir = output_dir.resolve()
-    files = [path for path in output_dir.rglob("*") if path.is_file()]
+    archives_dir = (output_dir / "archives").resolve()
+    files = [
+        path for path in output_dir.rglob("*") if path.is_file()
+        and not path.resolve().is_relative_to(archives_dir)
+    ]
     if not files:
         raise FileNotFoundError("No files found in output directory to download.")
 

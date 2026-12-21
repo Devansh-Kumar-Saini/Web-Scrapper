@@ -192,8 +192,14 @@ class TestRunLogsAndErrorDiagnostics(unittest.TestCase):
             self.assertEqual(snap["failures"][0]["error_category"], "http_404")
             self.assertGreaterEqual(len(snap["selector_warnings"]), 2)
 
+            # Logs must live inside the URL-named download subfolder, not the root.
+            data_dir = Path(snap["download_dir"])
+            self.assertTrue(data_dir.is_dir())
+            self.assertFalse((out_dir / "run_log.json").exists())
+            self.assertFalse((out_dir / "scrape_log.txt").exists())
+
             # Verify run_log.json was written cleanly
-            run_log_file = out_dir / "run_log.json"
+            run_log_file = data_dir / "run_log.json"
             self.assertTrue(run_log_file.is_file())
             run_log = json.loads(run_log_file.read_text(encoding="utf-8"))
             self.assertTrue(run_log["started_at"])
@@ -210,7 +216,7 @@ class TestRunLogsAndErrorDiagnostics(unittest.TestCase):
             self.assertIn("schema_missing_fields", run_log["summary"]["error_summary"])
 
             # Verify scrape_log.txt clearly shows OK vs FAILED vs selector warnings
-            log_text = (out_dir / "scrape_log.txt").read_text(encoding="utf-8")
+            log_text = (data_dir / "scrape_log.txt").read_text(encoding="utf-8")
             self.assertIn("OK (200) Saved https://example.com/good", log_text)
             self.assertIn("FAILED https://example.com/missing [http_404 HTTP 404]", log_text)
             self.assertIn("Selector '.does-not-exist' matched 0 elements", log_text)
@@ -228,7 +234,7 @@ class TestRunLogsAndErrorDiagnostics(unittest.TestCase):
             self.assertNotIn("run_log.json", result_files)
 
             # Verify converted ZIP includes run_log.json and scrape_log.txt
-            zip_bytes = build_results_zip(out_dir, "json")
+            zip_bytes = build_results_zip(data_dir, "json")
             with zipfile.ZipFile(io.BytesIO(zip_bytes)) as archive:
                 names = archive.namelist()
             self.assertIn("run_log.json", names)
