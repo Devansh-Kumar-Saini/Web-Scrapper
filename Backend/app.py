@@ -108,6 +108,144 @@ def _resolve_output_dir(raw: str) -> Path:
     return path.resolve()
 
 
+WEB_SCRAPPER_SUFFIX = "-web-scrapper"
+ARCHIVES_SUBDIR = "archives"
+_LEGACY_OUTPUT_MARKERS = (
+    "index.json",
+    "media_manifest.json",
+    "media_manifest.csv",
+    "pages.csv",
+    "pages.db",
+    "pages.jsonl",
+)
+
+
+def _download_folder_name(urls: list[str] | str | None = None, sitemap_url: str = "") -> str:
+    """Name the download subfolder from the URLs: one site, or multi for many."""
+    if isinstance(urls, str):
+        raw_items = [urls]
+    else:
+        raw_items = list(urls or [])
+    candidates = [str(url).strip() for url in raw_items if str(url).strip()]
+    if len(candidates) > 1:
+        return f"multi{WEB_SCRAPPER_SUFFIX}"
+    target = candidates[0] if candidates else str(sitemap_url or "").strip()
+    if not target:
+        return f"multi{WEB_SCRAPPER_SUFFIX}"
+    parsed = urlparse(target if "://" in target else f"https://{target}")
+    host = (parsed.hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    label = host.split(".")[0]
+    label = re.sub(r"[^a-z0-9]+", "-", label).strip("-")
+    return f"{label or 'multi'}{WEB_SCRAPPER_SUFFIX}"
+
+
+def _is_download_folder(path: Path) -> bool:
+    return path.name.endswith(WEB_SCRAPPER_SUFFIX)
+
+
+def _download_dir_for(
+    base: Path, urls: list[str] | None = None, sitemap_url: str = ""
+) -> Path:
+    """Return the dedicated download folder inside a selected location."""
+    if _is_download_folder(base):
+        return base
+    return base / _download_folder_name(urls, sitemap_url)
+
+
+def _find_download_dir(base: Path) -> Path | None:
+    """Find the download subfolder for a selected location, if one exists."""
+    if _is_download_folder(base):
+        return base.resolve()
+    manager = globals().get("job_manager")
+    if manager is not None:
+        with manager.lock:
+            state_download = manager.state.download_dir
+        if state_download:
+            candidate = Path(state_download).expanduser()
+            if not candidate.is_absolute():
+                candidate = PROJECT_ROOT / candidate
+            candidate = candidate.resolve()
+            if candidate.is_dir() and (candidate.parent == base or candidate == base):
+                return candidate
+    try:
+        folders = [p for p in base.iterdir() if p.is_dir() and _is_download_folder(p)]
+    except OSError:
+        folders = []
+    if not folders:
+        return None
+    folders.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    return folders[0].resolve()
+
+
+def _ensure_download_dir(
+    base: Path, urls: list[str] | None = None, sitemap_url: str = ""
+) -> Path:
+    """Create and return the URL-based download folder, reusing it when it exists."""
+    target = _download_dir_for(base, urls, sitemap_url)
+    if target.exists() and not target.is_dir():
+        raise NotADirectoryError(f"'{target}' exists but is not a directory.")
+    target.mkdir(parents=True, exist_ok=True)
+    return target.resolve()
+
+
+def _effective_download_dir(raw: str) -> Path:
+    """Use the scrape subfolder when present, else the legacy root directory."""
+    base = _resolve_output_dir(raw)
+    if _is_download_folder(base):
+        return base
+    found = _find_download_dir(base)
+    if found is not None:
+        return found
+    return base
+
+
+def _has_legacy_output(base: Path) -> bool:
+    """True when files from the old layout live directly in ``base``."""
+    if (base / "media").is_dir():
+        return True
+    return any((base / marker).exists() for marker in _LEGACY_OUTPUT_MARKERS)
+
+
+def _write_target_dir(
+    base: Path, urls: list[str] | None = None, sitemap_url: str = ""
+) -> Path:
+    """Pick where new downloads go: URL subfolder, or legacy root if in use."""
+    if _is_download_folder(base):
+        return base.resolve()
+    target = _download_dir_for(base, urls, sitemap_url)
+    if target.is_dir():
+        return target.resolve()
+    if _has_legacy_output(base):
+        return base.resolve()
+    return _ensure_download_dir(base, urls, sitemap_url)
+
+
+def _ensure_archives_dir(data_dir: Path) -> Path:
+    """Create and return the archives folder inside a download directory."""
+    target = data_dir / ARCHIVES_SUBDIR
+    if target.exists() and not target.is_dir():
+        raise NotADirectoryError(f"'{target}' exists but is not a directory.")
+    target.mkdir(parents=True, exist_ok=True)
+    return target
+
+
+def _unique_file_path(directory: Path, filename: str) -> Path:
+    """Return a non-existing path in ``directory`` to avoid overwriting files."""
+    candidate = directory / filename
+    if not candidate.exists():
+        return candidate
+    stem = candidate.stem
+    suffix = candidate.suffix
+    counter = 2
+    while True:
+        candidate = directory / f"{stem}_{counter}{suffix}"
+        if not candidate.exists():
+            return candidate
+        counter += 1
+
+
 def _is_container() -> bool:
     """True when the server runs in Docker or a containerized environment."""
     return bool(
@@ -221,6 +359,7 @@ class JobState:
     max_pages: int = DEFAULT_MAX_PAGES
     same_domain: bool = True
     output_dir: str = "./output"
+    download_dir: str = ""
     output_format: str = "txt"
     include_patterns: list[str] = field(default_factory=list)
     exclude_patterns: list[str] = field(default_factory=list)
@@ -607,6 +746,7 @@ class JobManager:
                 return False, "A crawling job is already running."
 
             job_id = (resume_job_id or "").strip() or uuid.uuid4().hex[:12]
+            base_output_dir = _resolve_output_dir(output_dir)
             state_db = self.state_path_for(output_dir)
             store: CrawlStore | None = None
             stored_config: dict[str, Any] = {}
@@ -634,6 +774,15 @@ class JobManager:
                 if store is not None:
                     store.close()
 
+            try:
+                if dry_run:
+                    download_dir_path = _download_dir_for(base_output_dir, urls, sitemap_url)
+                else:
+                    download_dir_path = _write_target_dir(base_output_dir, urls, sitemap_url)
+            except OSError as exc:
+                return False, f"Cannot create the download folder in '{base_output_dir}': {exc}"
+            download_dir = str(download_dir_path)
+
             self.stop_event.clear()
             self.state = JobState(
                 status="running",
@@ -642,6 +791,7 @@ class JobManager:
                 max_pages=max_pages,
                 same_domain=same_domain,
                 output_dir=output_dir,
+                download_dir=download_dir,
                 output_format=output_format,
                 include_patterns=parse_patterns(include_patterns),
                 exclude_patterns=parse_patterns(exclude_patterns),
@@ -936,8 +1086,22 @@ class JobManager:
         block_assets: bool = True,
         auto_render_js: bool = False,
     ) -> None:
-        out_path = _resolve_output_dir(output_dir_str)
-        out_path.mkdir(parents=True, exist_ok=True)
+        base_path = _resolve_output_dir(output_dir_str)
+        try:
+            base_path.mkdir(parents=True, exist_ok=True)
+            out_path = base_path if dry_run else _write_target_dir(base_path, urls, sitemap_url)
+        except OSError as exc:
+            message = f"Cannot create the download folder in '{base_path}': {exc}"
+            with self.lock:
+                self.state.status = "failed"
+                self.state.error_message = message
+                self.state.finished_at = time.monotonic()
+                self.state.finished_at_iso = datetime.now(timezone.utc).isoformat()
+            self.log("ERROR", message)
+            snap = self.get_snapshot()
+            self.broadcast("status", snap)
+            self.broadcast("completed", snap)
+            return
         state_db = self.state_path_for(output_dir_str)
         store: CrawlStore | None = None
         delta: DeltaCache | None = None
@@ -945,7 +1109,7 @@ class JobManager:
             try:
                 store = CrawlStore(state_db)
                 if store.get_job(job_id) is None:
-                    store.create_job(job_id, output_dir=str(out_path), status="running")
+                    store.create_job(job_id, output_dir=str(base_path), status="running")
                 else:
                     store.update_job(job_id, status="running")
                 if incremental:
@@ -983,7 +1147,7 @@ class JobManager:
             else:
                 logger.info(msg)
 
-        self.log("INFO", f"Starting scrape for {len(urls)} seed URL(s) to {output_dir_str}")
+        self.log("INFO", f"Starting scrape for {len(urls)} seed URL(s) to {out_path}")
         self.log(
             "INFO",
             f"Settings: depth={depth}, max_pages={max_pages}, same_domain={same_domain}, "
@@ -1595,7 +1759,8 @@ def api_pick_folder() -> Any:
             "is_cloud": True,
             "container": True,
             "path": "./output",
-            "message": "Running in Docker: files are saved to './output', which is mounted to the 'output' folder on your computer. Use Download ZIP to export them."
+            "download_dir": "",
+            "message": "Running in Docker: files are saved to a subfolder named from your URL inside './output', which is mounted to the 'output' folder on your computer. Use Download ZIP to export them."
         }), 200
 
     canceled, path, error = _pick_folder_native()
@@ -1607,7 +1772,23 @@ def api_pick_folder() -> Any:
     folder = _resolve_output_dir(path)
     if not folder.is_dir():
         return jsonify({"error": "Selected location is not a directory."}), 400
-    return jsonify({"canceled": False, "path": str(folder)})
+    payload = request.get_json(silent=True) or {}
+    raw_urls = payload.get("urls", request.args.get("urls", payload.get("url", "")))
+    if isinstance(raw_urls, str):
+        raw_urls = [raw_urls]
+    valid_urls, _ = _parse_urls([str(u) for u in (raw_urls or [])])
+    sitemap_url = str(payload.get("sitemap_url") or request.args.get("sitemap_url") or "").strip()
+    if not valid_urls and not sitemap_url:
+        return jsonify({"canceled": False, "path": str(folder), "download_dir": ""})
+    try:
+        download_dir = _write_target_dir(folder, valid_urls, sitemap_url)
+    except OSError as exc:
+        return jsonify({"error": f"Could not create the download folder in '{folder}': {exc}"}), 400
+    return jsonify({
+        "canceled": False,
+        "path": str(folder),
+        "download_dir": str(download_dir),
+    })
 
 
 @app.route("/api/scrape", methods=["GET", "POST"])
@@ -1917,12 +2098,15 @@ def api_scrape_start() -> Any:
     )
 
     if not started:
-        return jsonify({"error": msg}), 409
+        status_code = 400 if msg.startswith("Cannot create the download folder") else 409
+        return jsonify({"error": msg}), status_code
 
+    snapshot = job_manager.get_snapshot()
     return jsonify({
         "status": "started",
         "message": msg,
-        "job_id": job_manager.get_snapshot().get("job_id", ""),
+        "job_id": snapshot.get("job_id", ""),
+        "download_dir": snapshot.get("download_dir", ""),
         "valid_urls": valid_urls,
         "invalid_urls": invalid_urls,
         "config": {
@@ -1930,6 +2114,7 @@ def api_scrape_start() -> Any:
             "max_pages": max_pages,
             "same_domain": same_domain,
             "output_dir": output_dir,
+            "download_dir": snapshot.get("download_dir", ""),
             "format": output_format,
             "include_patterns": include_patterns,
             "exclude_patterns": exclude_patterns,
@@ -2113,15 +2298,20 @@ def api_scrape_logs() -> Any:
     """Return structured run metadata, succeeded/failed URLs, selector warnings, and logs."""
     raw_dir = request.args.get("output_dir", "")
     if raw_dir:
-        out_path = _resolve_output_dir(raw_dir)
-        run_log_path = out_path / "run_log.json"
-        if run_log_path.is_file():
-            try:
-                data = json.loads(run_log_path.read_text(encoding="utf-8"))
-                if isinstance(data, dict):
-                    return jsonify(data)
-            except (OSError, ValueError):
-                pass
+        base_dir = _resolve_output_dir(raw_dir)
+        found_dir = _find_download_dir(base_dir)
+        candidates = [found_dir] if found_dir is not None else []
+        if base_dir not in candidates:
+            candidates.append(base_dir)
+        for candidate in candidates:
+            run_log_path = candidate / "run_log.json"
+            if run_log_path.is_file():
+                try:
+                    data = json.loads(run_log_path.read_text(encoding="utf-8"))
+                    if isinstance(data, dict):
+                        return jsonify(data)
+                except (OSError, ValueError):
+                    pass
     snap = job_manager.get_snapshot()
     return jsonify({
         "job_id": snap.get("job_id", ""),
@@ -2183,10 +2373,17 @@ def api_scrape_events() -> Response:
 
 @app.route("/api/results", methods=["GET"])
 def api_results() -> Any:
-    out_path = _resolve_output_dir(request.args.get("output_dir", "./output"))
+    raw_output = request.args.get("output_dir", "./output")
+    out_path = _effective_download_dir(raw_output)
 
     if not out_path.exists() or not out_path.is_dir():
-        return jsonify({"pages": [], "total_pages": 0, "total_bytes": 0, "has_manifest": False})
+        return jsonify({
+            "pages": [],
+            "total_pages": 0,
+            "total_bytes": 0,
+            "has_manifest": False,
+            "download_dir": str(out_path),
+        })
 
     manifest_file = out_path / "index.json"
     pages = []
@@ -2219,6 +2416,7 @@ def api_results() -> Any:
     total_bytes = sum(p.get("bytes", 0) for p in pages)
     return jsonify({
         "output_dir": str(out_path),
+        "download_dir": str(out_path),
         "pages": pages,
         "total_pages": len(pages),
         "total_bytes": total_bytes,
@@ -2232,7 +2430,7 @@ def api_results_file() -> Any:
     if not filename:
         return jsonify({"error": "Missing file parameter."}), 400
 
-    out_path = _resolve_output_dir(request.args.get("output_dir", "./output"))
+    out_path = _effective_download_dir(request.args.get("output_dir", "./output"))
     target_file = (out_path / filename).resolve()
     # Path traversal protection
     if not target_file.is_relative_to(out_path):
@@ -2270,7 +2468,8 @@ def api_results_file() -> Any:
 
 @app.route("/api/media", methods=["GET"])
 def api_media() -> Any:
-    out_path = _resolve_output_dir(request.args.get("output_dir", "./output"))
+    raw_output = request.args.get("output_dir", "./output")
+    out_path = _effective_download_dir(raw_output)
     media_file = out_path / "media_manifest.json"
     media_items: list[dict[str, Any]] = []
     if media_file.is_file():
@@ -2288,6 +2487,7 @@ def api_media() -> Any:
 
     return jsonify({
         "output_dir": str(out_path),
+        "download_dir": str(out_path),
         "total_media": len(media_items),
         "media": media_items,
     })
@@ -2297,8 +2497,23 @@ def api_media() -> Any:
 def api_media_download() -> Any:
     """Download discovered media files to disk inside output_dir/media/<type>/ on demand."""
     data = request.get_json(silent=True) or {}
-    out_path = _resolve_output_dir(data.get("output_dir") or request.args.get("output_dir", "./output"))
-    out_path.mkdir(parents=True, exist_ok=True)
+    raw_output = data.get("output_dir") or request.args.get("output_dir", "./output")
+    base_path = _resolve_output_dir(raw_output)
+    try:
+        found_dir = _find_download_dir(base_path)
+        if found_dir is not None:
+            out_path = found_dir
+        elif _is_download_folder(base_path) or _has_legacy_output(base_path):
+            out_path = base_path
+        else:
+            raw_urls = data.get("urls", "")
+            if isinstance(raw_urls, str):
+                raw_urls = [raw_urls]
+            valid_urls, _ = _parse_urls([str(u) for u in (raw_urls or [])])
+            out_path = _ensure_download_dir(base_path, valid_urls, str(data.get("sitemap_url") or ""))
+        out_path.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return jsonify({"error": f"Could not prepare the download folder in '{base_path}': {exc}"}), 400
 
     media_file = out_path / "media_manifest.json"
     items_to_download: list[MediaItem] = []
@@ -2376,6 +2591,7 @@ def api_media_download() -> Any:
         "failed": failed,
         "total": len(items_to_download),
         "output_dir": str(out_path),
+        "download_dir": str(out_path),
         "media": manifest_records,
     })
 
@@ -2386,11 +2602,12 @@ def api_media_clear() -> Any:
     data = request.get_json(silent=True) or {}
     out_path = _resolve_output_dir(str(data.get("output_dir", "./output")))
     delete_files = _as_bool(data.get("delete_files", True), True)
+    download_dir = _effective_download_dir(str(out_path))
 
     deleted_count = 0
-    if delete_files and out_path.exists() and out_path.is_dir():
+    if delete_files and download_dir.exists() and download_dir.is_dir():
         # 1. Delete files inside media/ directory
-        media_dir = out_path / "media"
+        media_dir = download_dir / "media"
         if media_dir.exists() and media_dir.is_dir():
             for item in sorted(media_dir.glob("**/*"), key=lambda p: len(str(p)), reverse=True):
                 if item.is_file():
@@ -2411,7 +2628,7 @@ def api_media_clear() -> Any:
 
         # 2. Delete media manifests
         for manifest_name in ("media_manifest.json", "media_manifest.csv"):
-            manifest_file = out_path / manifest_name
+            manifest_file = download_dir / manifest_name
             if manifest_file.is_file():
                 try:
                     manifest_file.unlink()
@@ -2432,12 +2649,14 @@ def api_media_clear() -> Any:
         "status": "cleared",
         "deleted_files": deleted_count,
         "output_dir": str(out_path),
+        "download_dir": str(download_dir),
     })
 
 
 @app.route("/api/results/download", methods=["GET"])
 def api_results_download() -> Any:
-    out_path = _resolve_output_dir(request.args.get("output_dir", "./output"))
+    raw_output = request.args.get("output_dir", "./output")
+    out_path = _effective_download_dir(raw_output)
 
     if not out_path.exists() or not out_path.is_dir():
         return jsonify({"error": "Output directory does not exist."}), 404
@@ -2458,20 +2677,30 @@ def api_results_download() -> Any:
 
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     suffix = f"_{target_format}" if target_format else ""
+    filename = f"scraped_pages_{timestamp}{suffix}.zip"
+    try:
+        archives_dir = _ensure_archives_dir(out_path)
+        archive_path = _unique_file_path(archives_dir, filename)
+        archive_path.write_bytes(zip_bytes)
+    except OSError as exc:
+        return jsonify({"error": f"Failed to save archive in '{out_path}': {exc}"}), 500
+
     response = send_file(
         io.BytesIO(zip_bytes),
         mimetype="application/zip",
         as_attachment=True,
-        download_name=f"scraped_pages_{timestamp}{suffix}.zip",
+        download_name=filename,
     )
     response.headers["Access-Control-Expose-Headers"] = "Content-Disposition"
+    response.headers["X-Archive-Path"] = str(archive_path)
     return response
 
 
 @app.route("/api/results/export", methods=["GET"])
 def api_results_export() -> Any:
     """Download all scraped records directly as a valid JSON, CSV, or JSONL file."""
-    out_path = _resolve_output_dir(request.args.get("output_dir", "./output"))
+    raw_output = request.args.get("output_dir", "./output")
+    out_path = _effective_download_dir(raw_output)
     if not out_path.exists() or not out_path.is_dir():
         return jsonify({"error": "Output directory does not exist."}), 404
 
@@ -2488,13 +2717,22 @@ def api_results_export() -> Any:
         return jsonify({"error": f"Failed to export dataset: {exc}"}), 500
 
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    filename = f"scraped_data_{timestamp}.{ext}"
+    try:
+        archives_dir = _ensure_archives_dir(out_path)
+        archive_path = _unique_file_path(archives_dir, filename)
+        archive_path.write_bytes(payload)
+    except OSError as exc:
+        return jsonify({"error": f"Failed to save export in '{out_path}': {exc}"}), 500
+
     response = send_file(
         io.BytesIO(payload),
         mimetype=mimetype,
         as_attachment=True,
-        download_name=f"scraped_data_{timestamp}.{ext}",
+        download_name=filename,
     )
     response.headers["Access-Control-Expose-Headers"] = "Content-Disposition"
+    response.headers["X-Archive-Path"] = str(archive_path)
     return response
 
 
