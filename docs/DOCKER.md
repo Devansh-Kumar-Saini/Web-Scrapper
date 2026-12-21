@@ -37,7 +37,7 @@ docker build -t website-scraper:latest .
 
 The first build downloads Chromium and takes roughly 5–15 minutes. Later builds
 are much faster because Docker reuses cached layers. Expect an image around
-1.5 GB — most of that is Chromium and its system libraries.
+1.4–1.6 GB — most of that is headless Chromium and its system libraries.
 
 ### 1.3 Start the container
 
@@ -119,13 +119,13 @@ it with your own username everywhere.
 
    ```bash
    docker tag website-scraper:latest YOURNAME/website-scraper:latest
-   docker tag website-scraper:latest YOURNAME/website-scraper:1.1.0
+   docker tag website-scraper:latest YOURNAME/website-scraper:1.2.0
    ```
 
 5. **Push it**:
 
    ```bash
-   docker push YOURNAME/website-scraper:1.1.0
+   docker push YOURNAME/website-scraper:1.2.0
    docker push YOURNAME/website-scraper:latest
    ```
 
@@ -153,9 +153,12 @@ docker run -d -p 5000:5000 -v "$(pwd)/output:/app/output" YOURNAME/website-scrap
 
 ### Option B — GitHub Container Registry + automatic builds (recommended long-term)
 
-This repository already contains `.github/workflows/docker-publish.yml`. It builds
-the image for **Intel/AMD (`linux/amd64`) and Apple Silicon/ARM (`linux/arm64`)**
-and pushes it to GHCR every time you push to `main` or create a `v*` tag.
+This repository already contains `.github/workflows/docker-publish.yml`. On every
+push to `main` or `v*` tag, and on pull requests, it runs the local Python test
+job (Python 3.10–3.12) and the Docker build/health/Compose job. If both pass on
+`main`, a version tag, or a manual workflow run, it builds the image for
+**Intel/AMD (`linux/amd64`) and Apple Silicon/ARM (`linux/arm64`)** and pushes it
+to GHCR. See the README section "CI/CD and GitHub Actions" for the full job list.
 
 1. **Push the project to GitHub** (if you have not already):
 
@@ -183,13 +186,13 @@ and pushes it to GHCR every time you push to `main` or create a `v*` tag.
 
    GitHub repository names must be lowercase in image tags, which is why the
    workflow lowercases the name automatically. The default branch tag is
-   `latest`; a Git tag such as `v1.1.0` also produces `1.1.0` and `1.1`.
+   `latest`; a Git tag such as `v1.2.0` also produces `1.2.0` and `1.2`.
 
 5. **Releasing a new version**:
 
    ```bash
-   git tag v1.1.0
-   git push origin v1.1.0
+   git tag v1.2.0
+   git push origin v1.2.0
    ```
 
    That triggers a new build and publishes versioned tags plus `latest`.
@@ -205,7 +208,7 @@ docker buildx create --name multiarch --use
 docker buildx build \
   --platform linux/amd64,linux/arm64 \
   -t YOURNAME/website-scraper:latest \
-  -t YOURNAME/website-scraper:1.1.0 \
+  -t YOURNAME/website-scraper:1.2.0 \
   --push .
 ```
 
@@ -221,14 +224,22 @@ The image supports these environment variables:
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `PORT` | `5000` | Port the web server listens on inside the container |
-| `SCRAPER_CONTAINER` | `1` | Set automatically; tells the UI to hide the native folder picker and use `/app/output` |
+| `PORT` | `5000` | Port the web server and container health check use |
+| `SCRAPER_CONTAINER` | `1` | Set in the image; tells the UI to hide the native folder picker and use `/app/output` |
+| `PLAYWRIGHT_BROWSERS_PATH` | `/ms-playwright` | Location of the browser installed at build time |
 
 Change the published port with `-p 8080:5000`, then open <http://localhost:8080>.
 If you also change `PORT`, publish the same number: `-e PORT=8080 -p 8080:8080`.
+The health check reads `PORT`, so it keeps working on custom ports.
 
-Scraped files are written to `/app/output` inside the container. Mount a volume
-there as shown above, or download them from the UI's **Download ZIP** button.
+Each crawl is saved in a URL-named subfolder inside `/app/output`, for example
+`/app/output/example-web-scrapper/` for a single URL or
+`/app/output/multi-web-scrapper/` for multiple URLs. Pages, media, logs, and
+archives are inside that subfolder. Checkpoints and the delta cache are stored in
+`/app/output/.scraper/crawl_state.db`.
+
+Mount a volume at `/app/output` as shown above to keep files on your machine, or
+download them from the UI's **Download ZIP** button.
 
 ---
 
@@ -264,6 +275,8 @@ one: `-p 8080:5000`.
 **`permission denied` writing to `/app/output` (Linux)** — the mounted folder must
 be writable by the container user. Use a folder you own, or run with
 `--user "$(id -u):$(id -g)"`.
+
+**Docker health check fails with a custom port** — make sure `PORT` matches the published port, for example `-e PORT=8080 -p 8080:8080`. Older images checked port 5000 only; rebuild or pull the latest image.
 
 **JavaScript rendering fails** — rebuild without the cache:
 `docker build --no-cache -t website-scraper .`. The browser is installed at

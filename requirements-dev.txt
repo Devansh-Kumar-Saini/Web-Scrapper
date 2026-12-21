@@ -1,0 +1,6 @@
+# Development, testing, and linting dependencies.
+# Runtime dependencies are shared with requirements.txt.
+-r requirements.txt
+pytest>=8.0
+ruff>=0.6
+mypy>=1.10
